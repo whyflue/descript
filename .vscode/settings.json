@@ -1,0 +1,13 @@
+{
+  "files.exclude": {
+    "dist": false,
+    ".test-out": true,
+    ".ts-out": true
+  },
+  "search.exclude": {
+    "dist": true,
+    "demo/dist": true,
+    "node_modules": true
+  },
+  "typescript.tsc.autoDetect": "off"
+}

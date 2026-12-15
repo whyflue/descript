@@ -1,0 +1,10 @@
+node_modules/
+dist/
+demo/dist/
+demo/qa/
+.test-out/
+.ts-out/
+*.vsix
+*.log
+.DS_Store
+Thumbs.db

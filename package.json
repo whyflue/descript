@@ -1,0 +1,346 @@
+{
+  "name": "descript",
+  "displayName": "Descript",
+  "description": "Visualize your code. Draw, annotate, and attach screenshots directly over source code with annotations that stay anchored as you scroll and edit.",
+  "version": "0.1.0",
+  "publisher": "descript-labs",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/whyflue/descript.git"
+  },
+  "bugs": {
+    "url": "https://github.com/whyflue/descript/issues"
+  },
+  "homepage": "https://github.com/whyflue/descript#readme",
+  "icon": "media/icon.png",
+  "galleryBanner": {
+    "color": "#0B1220",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "annotations",
+    "drawing",
+    "canvas",
+    "diagram",
+    "whiteboard",
+    "notes",
+    "screenshots",
+    "visualization",
+    "code review"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Descript stores annotation files and images in the workspace, which requires a file system."
+    }
+  },
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished",
+    "onCustomEditor:descript.canvas"
+  ],
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "descript.canvas",
+        "displayName": "Descript Canvas",
+        "selector": [
+          {
+            "filenamePattern": "*"
+          }
+        ],
+        "priority": "option"
+      }
+    ],
+    "commands": [
+      {
+        "command": "descript.openCanvas",
+        "title": "Open Visual Canvas",
+        "category": "Descript",
+        "icon": "$(paintcan)"
+      },
+      {
+        "command": "descript.openCanvasBeside",
+        "title": "Open Visual Canvas Beside",
+        "category": "Descript",
+        "icon": "$(split-horizontal)"
+      },
+      {
+        "command": "descript.openNativeEditor",
+        "title": "Open Source Editor",
+        "category": "Descript"
+      },
+      {
+        "command": "descript.toggleDrawingMode",
+        "title": "Toggle Drawing Mode",
+        "category": "Descript"
+      },
+      {
+        "command": "descript.toggleAnnotationLayer",
+        "title": "Toggle Annotation Layer",
+        "category": "Descript"
+      },
+      {
+        "command": "descript.undoAnnotation",
+        "title": "Undo Annotation Change",
+        "category": "Descript"
+      },
+      {
+        "command": "descript.redoAnnotation",
+        "title": "Redo Annotation Change",
+        "category": "Descript"
+      },
+      {
+        "command": "descript.addImage",
+        "title": "Add Image or Screenshot",
+        "category": "Descript",
+        "icon": "$(file-media)"
+      },
+      {
+        "command": "descript.reanchorSelection",
+        "title": "Re-anchor Selected Annotation to Cursor",
+        "category": "Descript"
+      },
+      {
+        "command": "descript.cleanupAssets",
+        "title": "Clean Up Unused Assets",
+        "category": "Descript"
+      },
+      {
+        "command": "descript.cleanupMissingFiles",
+        "title": "Remove Data for Missing Source Files",
+        "category": "Descript"
+      },
+      {
+        "command": "descript.refreshExplorer",
+        "title": "Refresh Annotations",
+        "category": "Descript",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "descript.showOutput",
+        "title": "Show Output Log",
+        "category": "Descript"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "descript.openCanvasBeside",
+          "when": "resourceScheme == file && editorLangId =~ /^(typescript|typescriptreact|javascript|javascriptreact|json|jsonc|css|scss|less|html|markdown|python|java|c|cpp|rust|go|php|sql|xml|yaml|toml|shellscript|ruby|csharp|vue|svelte|plaintext)$/",
+          "group": "navigation@90"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "descript.openCanvas",
+          "when": "resourceScheme == file",
+          "group": "navigation@90"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "descript.openCanvas",
+          "when": "editorTextFocus || resourceScheme == file"
+        },
+        {
+          "command": "descript.openCanvasBeside",
+          "when": "editorTextFocus || resourceScheme == file"
+        },
+        {
+          "command": "descript.openNativeEditor",
+          "when": "activeCustomEditorId == descript.canvas"
+        },
+        {
+          "command": "descript.toggleDrawingMode",
+          "when": "activeCustomEditorId == descript.canvas"
+        },
+        {
+          "command": "descript.toggleAnnotationLayer",
+          "when": "activeCustomEditorId == descript.canvas"
+        },
+        {
+          "command": "descript.undoAnnotation",
+          "when": "activeCustomEditorId == descript.canvas"
+        },
+        {
+          "command": "descript.redoAnnotation",
+          "when": "activeCustomEditorId == descript.canvas"
+        },
+        {
+          "command": "descript.addImage",
+          "when": "activeCustomEditorId == descript.canvas"
+        },
+        {
+          "command": "descript.reanchorSelection",
+          "when": "activeCustomEditorId == descript.canvas"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "descript.refreshExplorer",
+          "when": "view == descript.annotations",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "descript.openCanvas",
+          "when": "view == descript.annotations && viewItem == descript.file",
+          "group": "inline"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "descript.openCanvasBeside",
+        "key": "ctrl+alt+d",
+        "mac": "cmd+alt+d",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "descript.toggleDrawingMode",
+        "key": "ctrl+alt+d",
+        "mac": "cmd+alt+d",
+        "when": "activeCustomEditorId == descript.canvas"
+      }
+    ],
+    "configuration": {
+      "title": "Descript",
+      "properties": {
+        "descript.storageDirectory": {
+          "type": "string",
+          "default": ".descript",
+          "description": "Workspace-relative directory used to store annotation data and assets."
+        },
+        "descript.defaultColor": {
+          "type": "string",
+          "default": "#3B82F6",
+          "pattern": "^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+          "description": "Default stroke color for new annotations."
+        },
+        "descript.defaultStrokeWidth": {
+          "type": "number",
+          "default": 2,
+          "minimum": 0.5,
+          "maximum": 24,
+          "description": "Default stroke width for new annotations."
+        },
+        "descript.maxAssetSizeMB": {
+          "type": "number",
+          "default": 15,
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Maximum size of a single image asset in megabytes."
+        },
+        "descript.autoSaveDelay": {
+          "type": "number",
+          "default": 350,
+          "minimum": 50,
+          "maximum": 5000,
+          "description": "Delay in milliseconds before annotation changes are written to disk."
+        },
+        "descript.showAnchorIndicators": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a subtle marker on code lines that have annotations."
+        },
+        "descript.syncNativeEditorScroll": {
+          "type": "boolean",
+          "default": true,
+          "description": "When the Descript Canvas is visible beside a native text editor, follow the native editor's scroll position."
+        },
+        "descript.wordWrap": {
+          "type": "boolean",
+          "default": false,
+          "description": "Wrap long lines in the Descript Canvas. Anchor positions remain correct but wrapped lines take more vertical space."
+        },
+        "descript.annotationFontScale": {
+          "type": "number",
+          "default": 1,
+          "minimum": 0.5,
+          "maximum": 2,
+          "description": "Scale factor for annotation text and stroke sizes relative to the editor line height."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "descript",
+          "title": "Descript",
+          "icon": "media/descript-activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "descript": [
+        {
+          "id": "descript.annotations",
+          "name": "Annotations",
+          "icon": "media/descript-activity.svg",
+          "contextualTitle": "Descript Annotations"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "descript.annotations",
+        "contents": "No annotations yet.\n\nOpen a source file and run **Descript: Open Visual Canvas Beside** to start drawing over your code.\n[Open Visual Canvas](command:descript.openCanvasBeside)"
+      }
+    ]
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run package",
+    "compile": "npm run check-types && node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "package": "npm run check-types && node esbuild.mjs --production",
+    "check-types": "tsc --noEmit",
+    "test": "npm run test:compile && node --test .test-out",
+    "test:compile": "tsc -p tsconfig.test.json",
+    "demo": "node demo/serve.mjs",
+    "vsce:package": "npm run package && vsce package --no-dependencies",
+    "vsce:publish": "npm run package && vsce publish --no-dependencies"
+  },
+  "devDependencies": {
+    "@codemirror/commands": "^6.8.1",
+    "@codemirror/lang-cpp": "^6.0.3",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-go": "^6.0.1",
+    "@codemirror/lang-html": "^6.4.9",
+    "@codemirror/lang-java": "^6.0.2",
+    "@codemirror/lang-javascript": "^6.2.4",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-markdown": "^6.3.3",
+    "@codemirror/lang-php": "^6.0.2",
+    "@codemirror/lang-python": "^6.2.1",
+    "@codemirror/lang-rust": "^6.0.2",
+    "@codemirror/lang-sql": "^6.9.1",
+    "@codemirror/lang-xml": "^6.1.0",
+    "@codemirror/language": "^6.11.0",
+    "@codemirror/legacy-modes": "^6.5.1",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.38.1",
+    "@lezer/highlight": "^1.2.1",
+    "@types/node": "^20.17.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.6.0",
+    "codemirror": "^6.0.2",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.3"
+  }
+}
