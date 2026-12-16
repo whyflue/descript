@@ -1,401 +1,762 @@
-# Descript — Technical Architecture
+# Descript - Technical Architecture
 
-This document describes how Descript is designed, why the major decisions were made, and the invariants that keep annotations, source files, and storage consistent.
+This document describes how the v0.2.0 Descript extension is structured, why the
+major decisions were made, and which invariants keep source text, Monaco, SVG
+geometry, and `.descript/` storage consistent.
 
 ## 1. Goals and constraints
 
-**Product goals**
+**MVP goals**
 
-- Draw freehand marks, lines, arrows, rectangles, ellipses, text, sticky notes, and images over source code.
-- Anchor every annotation to code, not to viewport pixels, so it follows scrolling and edits (insertions, deletions, moves, renames).
-- Never silently delete an annotation. If its code disappears, keep it and mark it **orphaned**.
-- Keep the native VS Code editor as the primary code-editing environment.
-- Store annotations separately from source files in a format that is local, portable, Git-friendly, and creates no files for unannotated projects.
+- Open supported source files in a dedicated **Descript Editor** that edits the
+  real VS Code `TextDocument`, with a minimal code-editor UX (line numbers, syntax
+  highlighting, scrolling, resizing, font settings, light/dark/high-contrast
+  themes).
+- Draw smooth freehand strokes with the left mouse button over the code. A stroke
+  is anchored to the line where the gesture starts and may extend many lines away
+  from it.
+- Recompute stroke positions from Monaco geometry every render so strokes follow
+  scrolling, resizing, font/line-height changes, and edits above the anchor.
+- Store drawings separately from source files in
+  `.descript/annotations/<encoded path>.json`, autosave after each stroke, and
+  preserve anchors through ordinary edits while marking unrecoverable anchors
+  `orphaned` instead of silently deleting or reattaching them.
+- Use only stable VS Code and Monaco APIs.
 
-**Platform constraints (VS Code stable API)**
+**Platform constraints**
 
-- There is no stable API for mounting an interactive webview/SVG layer over the native text editor. Decorations (`TextEditorDecorationType`) are not interactive canvases; proposed APIs are not acceptable for a publishable extension.
-- A webview cannot directly access the filesystem; it must communicate with the extension host over `postMessage`.
-- Webviews are sandboxed by content security policy; all resources must be local to the extension or explicitly allowed.
+- There is no stable API for injecting an interactive SVG/canvas layer into the
+  native VS Code text editor. Proposed APIs and native-editor DOM injection are
+  not acceptable. A custom text editor with its own code view and an overlay
+  sibling is the supported route.
+- A webview is sandboxed by CSP and cannot write workspace files directly. File
+  persistence and the authoritative `TextDocument` live in the extension host;
+  text and annotation payloads cross a `postMessage` boundary that must be
+  validated on the host.
+- Monaco 0.58 is an ESM package. Bundling and worker loading must work inside a VS
+  Code webview whose resource files may be served from a different origin (CDN)
+  than the webview document.
 
-## 2. Key architectural decision: canvas custom editor + companion mode
+**Explicitly out of scope for this MVP**
 
-Descript is implemented as a **custom text editor** (`CustomTextEditorProvider`, view type `descript.canvas`, display name **Descript Canvas**). The canvas hosts:
+Arrows, rectangles/ellipses, text and sticky notes, images/screenshots, eraser,
+selection/move/resize, annotation undo/redo, re-anchoring UI, companion mode beside
+the native editor, annotation generation, AI, collaboration, cloud sync, export,
+complex toolbars, and full settings UI.
 
-1. **CodeMirror 6** for an editable view of the same `TextDocument`.
-2. An **SVG overlay** for annotations, sitting above the code.
-
-The real VS Code `TextDocument` remains the single source of truth. Code typed in the canvas is sent to the host as offset-based changes and applied through `vscode.WorkspaceEdit`; changes made anywhere else (native editor, other extensions, undo, file reload) are broadcast back to the canvas.
-
-To honor the requirement that the native editor stays primary, Descript implements **companion mode**: when a native `TextEditor` for the same document is visible (for example, after **Open Visual Canvas Beside**), the canvas automatically becomes read-only for code and follows the native editor's scroll. Annotation tools remain live. When the native editor closes, the canvas returns to normal editable Canvas mode.
-
-**Alternatives considered**
-
-| Alternative | Why not chosen |
-| --- | --- |
-| Webview panel beside the native editor | Can show annotations next to code but not over it; no shared layout/scroll geometry; weaker "draw on the code" experience. |
-| Text editor decorations + commands | Cannot render arbitrary shapes, images, freehand strokes, or interactive handles. |
-| Proposed APIs / monkey-patching VS Code internals | Not stable, not publishable, breaks on updates. |
-| Monaco editor in the webview | Heavier bundle; CodeMirror 6 has simpler modular bundling, theming via CSS variables, and enough layout control for the overlay. |
-
-## 3. System overview
+## 2. Component map
 
 ```text
-┌──────────────────────────────── VS Code extension host (Node) ────────────────────────────────┐
-│                                                                                              │
-│  extension.ts                                                                                │
-│    activate(): registers provider, commands, tree view, status bar, file watchers           │
-│                                                                                              │
-│  DescriptEditorProvider (host/descriptEditorProvider.ts)                                    │
-│    sessions: Map<documentUri, Set<CanvasSession>>                                            │
-│    global listeners: visible editors, visible ranges, active editor, config changes           │
-│    broadcasting annotations/document edits across sessions for the same document              │
-│                                                                                              │
-│  CanvasSession (one per open canvas tab)                                                     │
-│    owns: TextDocument, WebviewPanel, annotations[], revision, nativeVisible, edit queue      │
-│    document change → map/resolve anchors → broadcast → schedule save                         │
-│    messages: applyEdit, annotationsCommit, saveAsset, reanchor, selection, cursor, logging   │
-│                                                                                              │
-│  AnnotationService (host/annotationService.ts)                                               │
-│    one AnnotationStore per (workspace folder, storageDirectory, maxAssetSize)                 │
-│    serialized per-file write queues, count cache, change event for UI                       │
-│                                                                                              │
-│  AnnotationStore (storage/store.ts)          core/anchoring.ts                               │
-│    .descript/ files, assets, manifest        pure line-based anchor capture/mapping/resolve   │
-│    atomic writes, validation, backups        no VS Code or DOM imports                        │
-│                                                                                              │
-│  DescriptTreeProvider (explorer) · DescriptStatusBar (status) · DescriptLogger (output)      │
-└───────────────────────────────────────────▲──────────────────────────────────────────────────┘
-                                            │
-                    postMessage: WebviewToHostMessage / HostToWebviewMessage
-                    runtime-validated by parseWebviewMessage() + validateAnnotationPayload()
-                                            │
-┌───────────────────────────────────────────▼──────────────────────────────────────────────────┐
-│                                   Webview (browser, IIFE)                                    │
-│                                                                                              │
-│  DescriptApp (webview/app.ts)                                                                │
-│    state: annotations, selection, tool, style, revision, readOnly, history, inline editor    │
-│    interactions: draw / move / resize / eraser / text editing, paste + drop images          │
-│    annotation undo/redo history (webview/history.ts)                                         │
-│                                                                                              │
-│  CanvasEditor (webview/editor.ts)        AnnotationOverlay (webview/overlay.ts)              │
-│    CodeMirror 6 + language packs         SVG shapes, selection handles, orphan badges        │
-│    theme + editor config sync            hit testing, geometry in columns/line-heights       │
-│    lineMetrics(): offscreen-safe         sticky-note contrast, dashed/dotted strokes         │
-│    charWidth, lineHeight, lineAtClientY                                                      │
-│                                                                                              │
-│  Toolbar (webview/toolbar.ts) + styles.css + icons.ts + transport.ts                         │
-│    tool buttons, style panel, help popover, responsive layout, message transport             │
-└──────────────────────────────────────────────────────────────────────────────────────────────┘
+Extension host (Node, VS Code APIs)                 Webview (browser, IIFE)
+-----------------------------------                 ------------------------
+src/extension.ts
+  activate(), output channel, commands
+  registerCustomEditorProvider('descript.editor')
+        |
+        v
+src/editors/DescriptEditorProvider.ts
+  CanvasSession per document URI
+  - owns real vscode.TextDocument
+  - WorkspaceEdit for webview edits
+  - onDidChangeTextDocument reconciliation
+  - per-session serialized message queue
+  - load/resolve/reconcile annotations
+  - autosave createFreehand
+  - settings/theme broadcasts
+        |                                            src/webview/main.ts
+        |  src/shared/protocol.ts  (postMessage)      - init / toolbar / wiring
+        +<------------------------------------------>  - pending strokes map
+        |                                             - commands, notices
+        v                                                    |
+src/core/anchoring.ts   (pure)                               v
+src/core/textDiff.ts    (pure)                     src/webview/sync/DocumentSync.ts
+src/core/geometry.ts    (pure)                     - one in-flight edit request
+src/core/languages.ts   (pure)                     - ACK / resync / external updates
+src/models/Annotation.ts (pure types/constants)    - rebase unacknowledged input
+src/shared/validation.ts (pure)                            |
+src/storage/paths.ts     (Node path only)                  v
+src/storage/AnnotationStorage.ts                   src/webview/editor/MonacoEditorHost.ts
+  .descript/annotations/*.json                     - Monaco model + standalone editor
+                                                   - language, theme, settings
+                                                   - geometry/hit-testing queries
+                                                           |
+                                                           v
+                                                   src/webview/drawing/overlay.ts
+                                                   - transparent SVG above Monaco
+                                                   - rAF render from geometry
+                                                   src/webview/drawing/FreehandController.ts
+                                                   - pointer capture, live stroke,
+                                                     unit conversion, completion
 ```
 
-### Module responsibilities
+Directory responsibilities:
 
-| Path | Responsibility | VS Code / DOM imports |
+- `src/core/`, `src/models/`, `src/shared/`: VS Code- and DOM-free TypeScript,
+  compiled into `.test-out/` and covered by Node tests.
+- `src/storage/`: Node filesystem storage and portable path encoding; also tested
+  in plain Node.
+- `src/editors/`: VS Code extension host glue only.
+- `src/webview/`: browser UI bundled as an IIFE. It has no unit tests; pure logic
+  used by it lives in `src/core/`.
+
+## 3. Custom editor lifecycle and registration
+
+`package.json` contributes:
+
+```json
+{
+  "viewType": "descript.editor",
+  "displayName": "Descript Editor",
+  "selector": [{ "filenamePattern": "*.ts" }],
+  "priority": "default"
+}
+```
+
+The real manifest lists common source, config, style, markup, and docs extensions
+(TypeScript/JavaScript and variants, JSON/JSONC/JSON5, CSS/SCSS/Less,
+HTML/Vue/Svelte/Astro, Markdown/MDX, Python, Java, Kotlin, Scala, C/C++/C#, F#,
+Go, Rust, Swift, Ruby, PHP, Perl, Lua, R, SQL, GraphQL, XML, YAML, TOML, INI,
+properties, env files, shells, PowerShell, batch, Proto, TXT, Dockerfile,
+Makefile). `priority: "default"` makes Descript the default custom editor for
+matching files, while VS Code never forces it when the user picks another editor
+through **Reopen Editor With...** or `workbench.editorAssociations`.
+
+Registration in `src/extension.ts`:
+
+```ts
+vscode.window.registerCustomEditorProvider(VIEW_TYPE, provider, {
+  webviewOptions: { retainContextWhenHidden: false },
+  supportsMultipleEditorsPerDocument: false,
+});
+```
+
+- `supportsMultipleEditorsPerDocument: false`: at most one Descript custom editor
+  session per document URI. Annotation updates are pushed to that session.
+- `retainContextWhenHidden: false`: when the editor is hidden, VS Code may discard
+  the webview context; reopening sends a fresh `init` payload with current text,
+  annotations, settings, and theme.
+- `capabilities`: untrusted workspaces are supported (the host validates
+  everything and webview scripts run with a nonce CSP); virtual workspaces are
+  not supported because persistent storage requires local `file` URIs.
+- `activationEvents`: `onCustomEditor:descript.editor`. Commands contributed by
+  the extension are declared for the active custom editor.
+
+`resolveCustomTextEditor(document, panel)`:
+
+1. Restricts `localResourceRoots` to `<extension>/dist/`, enables scripts, and
+   disables command URIs.
+2. Requires a local workspace folder with scheme `file`. Otherwise it sets a
+   self-contained error HTML page (`buildErrorHtml`) telling the user annotations
+   need a local workspace and suggesting **Reopen Editor With...** for the standard
+   text editor.
+3. Resolves the workspace-relative POSIX path with `normalizeRelativePath`; a path
+   outside the workspace gets an error page.
+4. Builds the webview HTML with a random nonce, CSP, asset URIs, and the Monaco
+   worker bootstrap. The webview immediately posts `ready`.
+5. Creates a `CanvasSession` (session id UUID, document, panel, storage, line
+   cache, annotation array, load/ready flags, serialized `queue`, disposables) and
+   loads `.descript/annotations/<encoded path>.json` from the workspace folder's
+   `AnnotationStorage`.
+6. Reconciles loaded annotations against the current document text with
+   `resolveAnnotations`. If anchors changed (shifted, recovered, newly orphaned),
+   the reconciled array is persisted back. If that persistence fails, the
+   reconciled annotations stay in memory, a warning is logged, and the document
+   still opens. A corrupt load records a startup warning and shows a non-blocking
+   notice in the webview.
+7. When both `ready` and `loaded` are true, sends a single `init` message
+   containing session id, document URI, relative path, language id, current text,
+   document version, EOL, annotations, settings, and theme.
+
+A session is retained by URI in `sessionsByUri`; `activeSession` tracks the panel
+whose view state is active so commands can target it. Panel disposal disposes the
+session and its listeners.
+
+### Host-side commands
+
+| Command | Keybinding (when `activeCustomEditorId == 'descript.editor'`) | Behavior |
 | --- | --- | --- |
-| `src/shared/model.ts` | `Annotation`, `Anchor`, `AnnotationStyle`, `Manifest`, limits, colors, helpers | None |
-| `src/shared/validation.ts` | Runtime validators that normalize/repair or reject annotation payloads, files, manifests, asset paths | None |
-| `src/shared/protocol.ts` | Message unions and `parseWebviewMessage()` trust-boundary parser | None |
-| `src/core/anchoring.ts` | Capture, map through line changes, fuzzy resolve, validate, re-anchor, similarity helpers | None |
-| `src/storage/paths.ts` | Workspace-relative path normalization, per-segment encoding, storage path mapping | None (Node `path`) |
-| `src/storage/store.ts` | Filesystem store: load/save/remove, manifest, assets, cleanup, rename, missing files, backups | Node `fs` |
-| `src/host/*` | VS Code integration: provider/session, service, HTML shell, explorer, status bar, logger, config/util | `vscode` |
-| `src/webview/*` | Browser UI: editor, overlay, toolbar, app controller, history, transport, styles | DOM |
-| `src/extension.ts` | Activation, command wiring, watchers, deactivation | `vscode` |
+| `descript.toggleDrawingMode` | `ctrl+alt+d` / `cmd+alt+d` | Posts `{ type: 'command', command: 'toggleDrawingMode' }` to the active initialized Descript session. |
+| `descript.save` | `ctrl+s` / `cmd+s` | Calls `session.document.save()`; if no Descript session handles it, falls back to `workbench.action.files.save`. |
 
-Everything that can be unit-tested without VS Code or a browser lives in `src/shared`, `src/core`, and `src/storage`. `tsconfig.test.json` compiles only those folders plus `test/`.
+The webview also intercepts `Ctrl/Cmd+S` in capture-phase keydown and posts
+`{ type: 'save' }` so saving works even when focus is inside Monaco. `Escape`
+leaves drawing mode.
 
-## 4. Runtime flows
+## 4. Webview shell, Monaco, assets, and CSP
 
-### 4.1 Opening a canvas
+`src/webview/html.ts` is a pure string builder tested independently. It emits:
 
-1. `resolveCustomTextEditor(document, panel, token)` runs in `DescriptEditorProvider`.
-2. The document must be on the `file` scheme inside a workspace folder; otherwise an error page is shown and scripting stays disabled.
-3. `panel.webview.options` enables scripts and restricts `localResourceRoots` to the extension's `dist/`, `media/`, and the workspace's storage directory (needed for local asset URLs).
-4. `canvasHtml()` emits the webview shell with a per-load nonce-based CSP; `webview.js` and `webview.css` are loaded via `webview.asWebviewUri`.
-5. A `CanvasSession` is created and registered in the provider's session map. Multiple canvas tabs for the same document are supported (`supportsMultipleEditorsPerDocument: true`); broadcasts keep them in sync.
-6. When the webview posts `ready`, the session calls `initialize()`:
-   - loads annotations through `AnnotationService.load()` (which reads the file, validates on load, and runs `validateAnchors()` against the current document text to repair external drift);
-   - computes the initial mode (`nativeVisible ? 'companion' : 'canvas'`);
-   - posts an `init` message containing the document snapshot, annotations, asset URIs (webview-specific `asWebviewUri` URLs), revision, config, read-only flags, and optional selection.
+- a toolbar with brand, orphan badge, status text, and Draw toggle;
+- `#editor-shell` containing `#monaco-editor`, the sibling `<svg id="drawing-overlay">`,
+  and a loading indicator;
+- a notice area for host warnings/errors;
+- an inline nonce script defining `window.__descriptBoot` and
+  `self.MonacoEnvironment.getWorker`;
+- a nonce `<script src=".../webview.js">` and a linked `webview.css`.
 
-### 4.2 Code edits: canvas → host → document → canvas
+CSP:
 
 ```text
-CodeMirror transaction
-  → CanvasEditor change callback
-  → DescriptApp queues { from, to, insert } changes (offset-based)
-  → applyEdit { editId, baseVersion, changes }
-  → CanvasSession.enqueueEdit() (serialized queue)
-      • rejects with reason 'readonly' if native editor is visible
-      • rejects with reason 'conflict' if baseVersion !== document.version
-      • bounds-checks and sorts ranges
-      • applies vscode.WorkspaceEdit
-  → editAck / editRejected { version, text? }
-  → VS Code fires onDidChangeTextDocument for the same document
-      • CanvasSession.onDocumentChanged() re-resolves anchors
-      • broadcastDocumentChanged(..., except sender) sends offset changes to other sessions
-  → next queued edit flushes after ack
+default-src 'none';
+img-src ${cspSource} data:;
+style-src ${cspSource} 'unsafe-inline';
+font-src ${cspSource} data:;
+script-src 'nonce-${nonce}' ${cspSource};
+worker-src ${cspSource} blob:;
 ```
 
-- Only one edit is in flight per session; later keystrokes queue behind it.
-- On rejection the webview resets the CodeMirror document to the host's authoritative text and shows a toast.
-- External changes (for example from the native editor or another canvas tab) arrive as `documentChanged` offset changes and are applied inside a `suppressEditorChanges` guard so they are not echoed back. If local edits are in flight, the webview requests a full resync instead.
-- Because changes are applied to the real `TextDocument`, VS Code's dirty indicator, save behavior, file watchers, and external tooling all work normally.
-
-### 4.3 Code edits: host anchor maintenance
-
-`CanvasSession.onDocumentChanged()` runs on every `TextDocumentChangeEvent`:
-
-1. Translate VS Code content changes into `LineChange` records (`src/host/util.ts`): 1-based old line range plus `lineDelta`. A selection ending at column 0 of the following line is treated as not touching that line, so anchors there shift rather than become dirty.
-2. `mapAnchorsThroughChanges()` shifts all annotations and marks those intersecting the edited ranges as dirty.
-3. `resolveDirtyAnchors()` re-matches dirty anchors against the new document (section 5).
-4. If any anchor changed, the session bumps its annotation revision, remembers counts, broadcasts `annotationsUpdated` to all sessions for the document, and schedules a debounced save.
-5. The document change is broadcast to other sessions.
-
-### 4.4 Annotation edits: webview → host → disk
-
-1. Every mutating annotation action in the webview (draw, style, delete, text edit, re-anchor, undo/redo, import) updates `app.annotations` and calls `markAnnotationsDirty(reason)`.
-2. The webview sends `annotationsCommit { annotations, baseRevision, reason }` with at most one commit in flight.
-3. `CanvasSession.handleAnnotationsCommit()`:
-   - rejects with `reason: 'conflict'` if `baseRevision !== revision` (the webview then adopts the host snapshot);
-   - validates the full payload with `validateAnnotationPayload()`; invalid payloads are rejected (`reason: 'invalid'`) and never written;
-   - stores the normalized annotations, increments `revision`, sends `annotationsAck`, broadcasts to other sessions, and schedules a debounced save (`descript.autoSaveDelay`, clamped 50–5000 ms).
-4. On `annotationsAck` the webview flushes any pending commit; on rejection it rolls back to the host's annotations.
-5. `flushSave()` calls `AnnotationService.save()`, which serializes per-file writes and delegates to `AnnotationStore.save()`. Save failures surface as an error toast and keep `savePending` so the next flush retries. Flushes also happen before reload and on dispose.
-
-Because annotation commits carry `baseRevision`, concurrent tabs or host-side anchor updates cannot silently overwrite newer state.
-
-### 4.5 Image assets
-
-1. Sources: toolbar / command palette (**Add image** opens a VS Code file dialog in the host), clipboard paste, or drag-and-drop (both base64-encoded in the webview and sent as `saveAsset`).
-2. `AnnotationStore.saveAsset()` checks size against `descript.maxAssetSizeMB`, sniffs magic bytes (PNG, JPEG, GIF, WebP), rejects anything else, computes a SHA-256 prefix, and deduplicates against existing files in `assets/`.
-3. The host replies with `assetSaved { assetPath, assetUri, mime, bytes }`; the webview inserts an image annotation referencing `assetPath`. `assetUri` is always derived on the host via `webview.asWebviewUri`, never trusted from the webview.
-4. Missing or failed assets produce `assetFailed` and an error toast; no annotation is created.
-
-## 5. Anchoring engine
-
-`src/core/anchoring.ts` is pure and dependency-free. It operates on arrays of lines, so it is deterministic and unit-tested.
-
-### 5.1 Coordinate system
-
-Annotation geometry lives in **editor cells**, not pixels:
-
-- `x`: columns from the anchor line's text origin.
-- `y`: line-heights from the top of the anchor line (may be negative).
-- `width`: columns.
-- `height`: line-heights.
-
-At render time the webview multiplies by `editor.charWidth` / `editor.lineHeight`. This makes annotations scale with editor font size/zoom and move rigidly with code when lines are inserted above or when the view scrolls. It is the reason there are no absolute pixel coordinates in storage.
-
-### 5.2 Anchor data
-
-Each annotation stores an `Anchor`:
-
-| Field | Purpose |
-| --- | --- |
-| `line`, `endLine` | 1-based inclusive line range; the primary position. |
-| `column`, `endColumn`, `fullLine` | 0-based column range; UI-created anchors cover full lines. |
-| `lineText` | Whitespace-normalized text of the first anchored line at capture time. |
-| `contextBefore`, `contextAfter` | Up to two normalized lines before/after the range (nearest weighted highest). |
-| `blockText` | Whitespace-normalized text of the whole anchored range, capped at 800 characters. |
-| `span` | Number of additional lines covered at capture time. Kept separately from `endLine` so an orphaned anchor can recover its original range if deleted code returns. |
-| `orphaned`, `orphanReason` | Whether the anchor currently has no reliable match, and why (`unmatched`, `invalid`, `deleted`). |
-| `confidence` | 0–1 score from the last resolution (rounded to two decimals). |
-
-Normalization collapses all whitespace runs to single spaces and trims, so re-indentation and line-ending changes do not break exact matches.
-
-### 5.3 Mapping through edits
-
-`mapAnchorsThroughChanges(annotations, changes, newLineCount)`:
-
-- Lines before a change are unaffected; lines after it shift by the accumulated `lineDelta`.
-- Lines inside a change are estimated with the accumulated delta and marked **dirty**.
-- Any annotation whose range intersects a change is dirty even if its endpoints were not inside the edit (for example, an edit in the middle of an annotated class).
-- `line`/`endLine` are clamped to the new document. Dirty multi-line anchors that collapse to one line keep their original `span` so they can recover later.
-- Unchanged, non-intersecting annotations keep their identity and are not re-resolved in that batch.
-
-This makes common edits O(n) and immediate: every annotation after the edit moves without fuzzy matching.
-
-### 5.4 Resolving dirty anchors
-
-`buildResolutionContext(lines)` builds:
-
-- `index`: normalized line text → line numbers (exact lookup);
-- `tokenIndex`: identifier/number token (length ≥ 3, excluding language stop-words such as `const`, `return`, `class`) → line numbers;
-- `fuzzyWindow = 60` for local fuzzy candidates.
-
-`resolveAnchor(anchor, context, targetLine)` gathers candidates from:
-
-1. all exact matches of `anchor.lineText`;
-2. lines offset ±1/±2 from exact matches of context lines;
-3. the mapped `targetLine`;
-4. every line within ±60 lines of `targetLine`;
-5. up to 12 lines with the strongest token overlap anywhere in the document (capped buckets), which finds moved and renamed blocks far away.
-
-Each candidate is scored:
-
-```text
-lineScore    = 1 if normalized candidate == lineText, else 0.65 * LevenshteinSimilarity + 0.35 * tokenJaccard
-contextScore = weighted fastSimilarity of the up to four context lines (nearest weighted 1.0, next 1.5)
-blockScore   = fastSimilarity(blockText, candidate window of span lines)
-proximity    = 1 - min(1, |candidate - targetLine| / 200)
-
-score = 0.62*lineScore + 0.20*contextScore + 0.10*blockScore + 0.08*proximity
-```
-
-Blank-line anchors use a variant (`0.45 line + 0.35 context + 0.15 block + 0.05 proximity`) since there is no line text to compare.
-
-Decision rules:
-
-- If the current mapped line still scores ≥ 0.82 and is within 0.03 of the best candidate, keep it in place (avoids jumping between duplicate lines when the code did not really change).
-- Otherwise accept the best candidate if its score is ≥ **0.55** (`ORPHAN_THRESHOLD`). The anchor's position and fingerprint are refreshed from the new text, and `confidence` is updated.
-- Otherwise mark the anchor **orphaned**, keeping its old fingerprint (`lineText`, context, `blockText`, `span`) and storing the best-effort position and confidence. **Orphaned annotations are never removed by the anchoring engine.**
-
-`validateAnchors()` runs the same resolver over every annotation on load, which repairs positions after edits made outside VS Code (git checkout, another editor, etc.). Exact matches with adequate scores stay untouched.
-
-### 5.5 Orphan recovery and re-anchoring
-
-- **Recovery by undo:** because the original fingerprint and span are preserved, an orphaned anchor that becomes dirty again (for example, when the deleted lines are restored, or `Ctrl+Z` in the native editor) can match its old code and clear `orphaned`.
-- **Manual re-anchor:** selecting an orphan and choosing **Re-anchor** creates a fresh full-line anchor at the current canvas cursor line (or the native editor's cursor line) with `confidence = 1`, clearing the orphan state.
-- **UI treatment:** orphaned annotations render with a warning treatment and the canvas shows a banner with the orphan count and a **Re-anchor** action; the explorer and status bar also flag orphans. The underlying annotation is always retained in storage.
-
-### 5.6 Complexity and limits
-
-- Mapping is O(annotations × changes).
-- Resolution is done only for dirty anchors, with candidates bounded by exact matches, a ±60-line window, context offsets, and a token-overlap top-12 cut. Scoring uses a fast similarity (token Jaccard + prefix ratio) for context and blocks, and full Levenshtein + Jaccard only for the anchor line itself.
-- Limits in `model.ts`: 5000 annotations per file, 20,000 characters of text per annotation, 4000 normalized points per stroke, 50 MB hard asset ceiling (the user-facing default limit is `descript.maxAssetSizeMB = 15`).
-
-## 6. Webview rendering and interaction
-
-### 6.1 Editor
-
-`CanvasEditor` (`src/webview/editor.ts`) wraps CodeMirror 6 with language support for common languages (TypeScript/JavaScript/JSX, JSON, CSS, HTML, Markdown, Python, Java, C/C++, Rust, Go, PHP, SQL, XML, YAML, shell, Ruby, C#, Vue, Svelte and more via legacy modes) and a custom highlight style driven by VS Code theme CSS variables (`--vscode-editor-*`, `--vscode-symbolIcon-*`). It mirrors the editor font family/size/line height, tab size, ligatures, and optional word wrap from VS Code config. Code mirror history handles code-edit undo/redo inside the canvas.
-
-Geometry helpers exposed to the app and overlay:
-
-- `charWidth`, `lineHeight` (from measured DOM metrics, updated on font/config changes);
-- `lineAtClientY(y)` — which text line is under a viewport y coordinate, accounting for scroll and documents (used to anchor new shapes);
-- `lineMetrics(line)` — `left`, `top`, `height` for any line, **including lines currently outside the viewport**, using CodeMirror's `lineBlockAt` + `documentTop`. This is what keeps tall annotations attached to offscreen anchors visible and correctly positioned while scrolling.
-
-### 6.2 Overlay
-
-`AnnotationOverlay` (`src/webview/overlay.ts`) renders one SVG layer sized to the scrollable document content and positioned with the editor's scroll offset. For each annotation it resolves the anchor line's metrics, converts column/line-height geometry to pixels, and renders the shape:
-
-- rectangles, ellipses, lines, arrows, pencil paths (normalized `points` scaled into the annotation box);
-- text and sticky notes with inline text wrapping; sticky notes use a near-opaque paper fill (minimum 90% opacity) and compute readable text color from background luminance;
-- images with aspect-ratio preservation and rounded corners;
-- dashed/dotted strokes, fill opacity, arrow heads;
-- orphaned state styling and badge.
-
-Hit testing uses the same geometry (`rectFor`), with enlarged invisible hit targets for thin strokes and a transform-aware selection frame with eight resize handles. When the annotation layer is hidden, hit testing is disabled. Anchor indicators can mark lines that carry annotations (`descript.showAnchorIndicators`).
-
-Rendering is scheduled with `requestAnimationFrame` and coalesced; scroll and resize mark the overlay dirty. Because geometry is derived from line metrics on each render, scrolling only repositions the SVG layer while annotations stay attached to code.
-
-### 6.3 Application state and history
-
-`DescriptApp` (`src/webview/app.ts`) owns:
-
-- annotation array, selection, active tool, current/default style, layer visibility, read-only/mode state;
-- pointer interactions (draw, move, resize, eraser) with `Shift` constraints and keyboard nudging;
-- inline text/note editor positioned over the annotation, with commit on blur/Enter and cancel on Escape;
-- paste/drop image handling with type and size checks;
-- annotation history (`webview/history.ts`): snapshot stack with labels and coalescing window (for example, consecutive style or nudge changes merge), capped depth. Annotation undo/redo is separate from CodeMirror's code history.
-
-Keyboard shortcuts are handled at the window level except while the inline editor or another typing target has focus. Tool shortcuts are ignored when Ctrl/Cmd/Alt is held so browser/VS Code shortcuts still work.
-
-### 6.4 Toolbar, styling, and theming
-
-`Toolbar` renders the floating compact toolbar (brand, tools, style trigger, undo/redo, add image, layer toggle, help, mode pill), the style panel, and the help popover. All colors use VS Code theme variables with fallbacks so light, dark, and high-contrast themes work. The toolbar wraps to two rows at narrow widths and hides secondary chrome below 760 px so every tool remains reachable.
-
-## 7. Companion mode
-
-Companion mode prevents two writers from editing the same document simultaneously and keeps the native editor primary.
-
-- `CanvasSession.computeNativeVisible()` is true when `vscode.window.visibleTextEditors` contains a text editor for the same document URI.
-- `onDidChangeVisibleTextEditors` triggers `syncNativeState()` for every session, which sends `setReadOnly`, `nativeEditorState`, and `configChanged` messages, and shows an informational toast.
-- **Read-only is enforced on the host**, not just in the UI: `handleApplyEdit()` rejects code edits with `reason: 'readonly'` whenever `nativeVisible` is true. The webview also marks CodeMirror read-only and shows the **Companion** pill.
-- Annotation editing remains enabled in companion mode, so you can draw and adjust annotations while editing code in the native editor.
-- When `descript.syncNativeEditorScroll` is enabled, `onDidChangeTextEditorVisibleRanges` forwards the native editor's first visible line as `revealLine { at: 'top' }`; the canvas scrolls to that line.
-- Opening the native editor from the canvas (`openNativeEditor`, `revealInNativeEditor`) opens the file beside in the appropriate column and reveals the requested line.
-
-## 8. Storage
-
-### 8.1 Layout
-
-```text
-<workspace>/<storageDirectory>/          default: .descript/
-├── .gitignore                           *.tmp, *.corrupt-*
-├── manifest.json                        schemaVersion, generator, updatedAt, files[]
-├── files/<encoded workspace path>.descript.json
-└── assets/<sha256-prefix>-<base>.<ext>
-```
-
-- `files/` mirrors the workspace-relative path with `.descript.json` appended to the source file name (`src/checkout.ts` → `files/src/checkout.ts.descript.json`), so records stay human-readable and one record maps to one source file. Because only the leaf file name gets the suffix, a directory and a sibling file with the same base name remain distinct entries.
-- Every path segment is encoded with `encodePathSegment()`: characters unsafe on Windows (`<>:"|?*%\`) and control characters are percent-encoded; trailing dots/spaces are percent-encoded; Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`…`LPT9`) are prefixed with `_`. `normalizeRelativePath()` rejects absolute paths, drive letters, empty segments, `.`/`..`, and NULs, so paths cannot escape the workspace.
-- `descript.storageDirectory` is normalized with `normalizeStorageDirectory()`; invalid/escaping values fall back to `.descript`.
-
-### 8.2 File record and manifest
-
-- Per-file JSON: `{ schemaVersion, generator?, document: { path, languageId }, annotations, updatedAt }`, pretty-printed with 2-space indentation and a trailing newline for clean diffs. `schemaVersion` is currently `1`.
-- `manifest.json`: `{ schemaVersion, generator, updatedAt, files: [{ path, annotationCount, orphanedCount, updatedAt }] }`. It is a convenience index for the explorer/status bar; it is rebuilt from scanning `files/` when its file set disagrees with disk, so externally added or removed annotation files are tolerated.
-- On save: annotations are re-validated; zero annotations removes the per-file record; manifest is updated under a serialized queue (`manifestQueue`).
-- On load: nothing is created. Missing files return `{ exists: false }`. Oversized files, invalid JSON, or invalid schema trigger `backupFile()` to `<file>.corrupt-<timestamp>` before any repair; a file with a future `schemaVersion` is refused (and backed up) rather than misinterpreted. Validation errors for individual annotations can be repaired by keeping valid entries and dropping invalid ones — the original is always backed up first and the caller is told (`loaded.errors`, `backupPath`).
-
-### 8.3 Atomic writes and pruning
-
-- `atomicWrite()` writes to a unique `.tmp` sibling and renames it over the target. On Windows, where rename-over-existing can fail, it retries with remove-then-rename and cleans up the temp file on failure.
-- `remove()` deletes the record, updates the manifest, and calls `pruneStorageIfEmpty()`, which removes empty directories under `files/` and `assets/`, and deletes the storage root (`.gitignore`, `manifest.json`, directories) only when no annotation files and no valid assets remain and no unexpected entries exist. A project with no annotations therefore has no `.descript/` directory.
-- `ensureStorageMarkers()` creates the storage root and `.gitignore` only on first write.
-
-### 8.4 Assets
-
-- Sniffed by content (PNG/JPEG/GIF/WebP signatures), not by declared MIME. Unsupported or empty data is rejected.
-- Size limit from `descript.maxAssetSizeMB` (1–100 MB, default 15 MB); absolute model limit 50 MB for stored payloads.
-- Content-addressed name: first 16 hex characters of SHA-256 + sanitized lowercase base name (max 32 chars) + extension sniffed from content (`.png`, `.jpg`, `.gif`, `.webp`). If an existing file in `assets/` starts with the same hash prefix, it is reused (dedupe).
-- Asset paths are validated by `sanitizeAssetPath()`: must match `assets/<file>` with no nested directories, no `..`, no unsafe characters, and a supported image extension. The webview only ever receives `asWebviewUri` URLs; it never chooses filesystem paths.
-- `cleanupAssets()` first parses **every** annotation file; if any is unreadable or has an unexpected shape, it throws `CLEANUP_UNSAFE` and deletes nothing. Otherwise it removes only files under `assets/` not referenced by any image annotation, then prunes empty storage.
-
-### 8.5 File lifecycle
-
-- **Rename/move** (`onDidRenameFiles`): `AnnotationService.moveForRename()` moves matching records for the file or every file under a renamed folder, rewrites the `document.path` inside each record, and rebuilds the manifest. Asset references are content-addressed and path-independent, so they stay valid.
-- **Delete source file**: annotation data is intentionally kept for recovery; missing-source records are reported in the explorer/cleanup command. **Remove Data for Missing Source Files** asks for confirmation and deletes them explicitly.
-- **Multi-root workspaces**: `AnnotationService` keys stores by workspace folder, so each folder keeps its own storage directory and counts. The tree view groups by folder.
-
-## 9. Protocol and trust boundary
-
-All host ↔ webview communication goes through `src/shared/protocol.ts`:
-
-- **Webview → host** messages are parsed by `parseWebviewMessage()`, which checks shapes, types, integer bounds, array length limits, and string length limits, returning `undefined` for anything malformed. The host ignores unknown/invalid messages.
-- **Annotation payloads** are additionally validated with `validateAnnotationPayload()` before persistence: kinds, hex colors, numeric ranges, normalized points (0..1, bounded count), text length, asset path safety, style ranges, and schema limits. Invalid annotations are rejected with a readable error and never written to disk.
-- **Files loaded from disk** are re-validated with `validateFileAnnotationData()`; the store never trusts its own files blindly. Manifests are validated too.
-- **Host → webview** URLs are generated by the host (`asWebviewUri`) and the webview HTML uses a nonce-based Content-Security-Policy (`default-src 'none'`, scripts only with nonce, styles from the webview CSP source plus inline styles, images from CSP source/data/https).
-- **Workspace trust**: Descript declares support for untrusted workspaces (it only reads/writes its own data directory and source document through VS Code APIs, and never executes workspace code). Virtual workspaces are not supported because `AnnotationStore` uses Node's `fs/promises` for atomic writes and backups.
-
-## 10. Extension integration
-
-`src/extension.ts` wires everything together:
-
-- Registers `DescriptEditorProvider` for `descript.canvas` with `retainContextWhenHidden: false` and multiple editors per document.
-- Commands (see README) are thin wrappers around provider/service methods or `postCommand()` messages to the active session.
-- Activity-bar **Annotations** tree (`DescriptTreeProvider`): workspace folders → annotated files (counts + orphaned count) → annotations (label, kind, line/range, orphan flag); clicking opens the canvas at the annotation's line and selects it.
-- Status bar (`DescriptStatusBar`): shows annotation/orphan counts for the active canvas, or for the active native editor if its file has annotations; warns with a background color for orphans; clicking opens/focuses the canvas.
-- Watchers: `onDidRenameFiles` moves annotation data; create/delete events and a `FileSystemWatcher` on `**/.descript/**/*.descript.json` refresh the tree/manifest when data changes externally. Configuration changes push new webview config to all sessions and clear cached stores when storage directory or asset limit changes.
-- Output channel `Descript` (`DescriptLogger`) captures activation, host events, and webview-forwarded logs/errors.
-
-## 11. Testing strategy
-
-- **Unit tests** (`npm test`, 37 tests): `test/anchoring.test.ts` covers fingerprint capture, shifting, renames, moves, fuzzy recovery, orphan preservation/recovery, duplicates, blank lines, multi-line/partial anchors, load validation, and similarity; `test/storage.test.ts` covers path encoding, no-op loading, layout, pruning, corrupt backups, partial validation, content-addressed assets, cleanup safety, renames, manifest rebuilds, missing files; `test/validation.test.ts` covers payload/style/path/schema/protocol validation.
-- **Demo harness** (`demo/`): mounts the real `DescriptApp` with a mock transport and realistic TypeScript sample, so UI behavior can be exercised in a normal browser without VS Code. Query flags: `?empty=1` (welcome state), `?companion=1` (read-only companion mode), `?scroll=<px>` (initial scroll), `?clean=1` (hide the seeded orphan, used for the README screenshot).
-- **Browser QA scripts** (`demo/qa.mjs`, `inspect.mjs`, `responsive.mjs`): Playwright-driven checks against the demo (selection/move/resize, drawing, style, text/note, eraser, images, orphan re-anchor, layers, help, scrolling, code sync, paste, companion mode, responsive layouts, console/page errors). These are development tools and require a locally installed `playwright-core` and Edge (path hardcoded for Windows).
-- **Manual Extension Host** verification with the seeded `sample/` workspace covers VS Code-specific behavior (custom editor lifecycle, `WorkspaceEdit` sync, native editor companion mode, asset URIs, file rename watchers).
-
-## 12. Known limitations and future work
-
-- **No native-editor overlay.** Drawing happens on the Descript Canvas custom editor; companion mode keeps the native editor primary for code. A future VS Code API for interactive editor overlays could remove this split.
-- **Local `file` scheme only.** Untitled buffers, virtual workspaces, and remote-only files are not annotatable. Moving the store to `workspace.fs` could enable virtual workspaces at the cost of losing direct atomic rename semantics.
-- **Per-file anchors.** Moving code between files orphans its annotations; there is no cross-file re-anchoring index.
-- **Heuristic matching.** The threshold (0.55) favors avoiding wrong guesses over aggressive re-attachment. Tuning or machine-learned ranking could improve ambiguous duplicates.
-- **No cross-file search or export.** Annotations are navigable per file via the canvas and explorer, but there is no workspace-wide search, export to PNG/SVG, or comment thread integration yet.
-- **Single-process file locking.** Multiple VS Code windows on the same workspace are not coordinated beyond atomic writes and revision checks within one extension host; last writer wins between windows, with corrupt-file backups guarding against partial writes.
-- **Image editing.** Images can be moved, resized, and replaced by deleting and re-adding, but there is no crop/rotate tool.
+`${cspSource}` is resolved by VS Code for the webview (in a real VS Code host it
+includes the webview origin/self and `https://*.vscode-cdn.net`). `script-src`
+allows the nonce and extension resource scripts; `worker-src` allows resource
+workers and the blob shim described below. Fonts are emitted as data URLs by
+esbuild (`loader: { '.ttf': 'dataurl', '.woff': 'dataurl', '.woff2': 'dataurl' }`),
+so Monaco's codicon font loads under `font-src ... data:` and works in the browser
+harness as well.
+
+### Monaco integration
+
+`src/webview/editor/monacoEditor.ts`:
+
+- Imports `monaco-editor` and its language contributions through the package's
+  ESM entry. TypeScript paths in `tsconfig.json` map `monaco-editor` to
+  `node_modules/monaco-editor/esm/vs/editor/editor.api.js` etc.
+- Creates a model with the document URI, initial text, resolved Monaco language,
+  and EOL (LF or CRLF), then `monaco.editor.create` with line numbers, folding,
+  context menu, fixed overflow widgets, font settings, tab settings, word wrap,
+  minimap, scroll-beyond-last-line, smooth scrolling, and `automaticLayout`.
+- Maps VS Code language ids to Monaco ids (`src/core/languages.ts`), including
+  React/JSX aliases, JSONC/JSON5 -> JSON, Vue/Svelte/Astro -> HTML, TOML/env ->
+  INI, shell variants -> shell, C -> C++, Markdown/YAML aliases, etc. Unknown ids
+  fall back to `plaintext`. TypeScript defaults enable JSX (`JsxEmit.React`) and
+  `allowNonTsExtensions`.
+- Reads editor settings in `src/editors/editorSettings.ts` with `vscode.workspace.getConfiguration('editor', { uri, languageId })`
+  and `descript` settings from the workspace. Values are clamped/sanitized; EOL
+  and theme kind are helper functions.
+- Defines a `descript` Monaco theme (`inherit: true`) with VS Code theme colors
+  mapped from computed CSS variables read from `document.body` (updating on
+  `onDidChangeActiveColorTheme` and `settingsChanged`).
+- Keeps `settings` updated via `updateSettings`; theme updates via
+  `updateTheme`; model/editor are disposed on teardown.
+
+### Worker loading and CSP
+
+Monaco 0.58 offloads TypeScript/JavaScript, JSON, CSS, and HTML language services
+to web workers. `esbuild.mjs` bundles five self-contained IIFE worker entry points:
+
+- `src/webview/workers/editor.worker.ts` -> `dist/workers/editor.worker.js`
+- `src/webview/workers/ts.worker.ts` -> `dist/workers/ts.worker.js`
+- `src/webview/workers/json.worker.ts` -> `dist/workers/json.worker.js`
+- `src/webview/workers/css.worker.ts` -> `dist/workers/css.worker.js`
+- `src/webview/workers/html.worker.ts` -> `dist/workers/html.worker.js`
+
+Why a custom `getWorker` instead of Monaco's built-in `getWorkerUrl`:
+
+- In Monaco 0.58, returning a URL from `getWorkerUrl` makes Monaco create a
+  module worker via a `blob:` wrapper that dynamically imports the worker URL.
+  That conflicts with the webview CSP (module blob workers/dynamic imports need
+  broader script rules) and fails in practice.
+- Instead, `MonacoEnvironment.getWorker(_moduleId, label)` selects the URL from
+  `window.__descriptBoot.workers` based on the worker label (`json`,
+  `typescript`/`javascript`, `css`/`scss`/`less`, `html`/`handlebars`/`razor`,
+  default `editor`).
+- It first tries a direct classic `new Worker(url, { name: label })`. This works
+  in same-origin harness servers.
+- In VS Code webviews, resource files live on the webview resource CDN origin,
+  which is cross-origin to the webview document. A direct classic `Worker(url)`
+  throws `SecurityError`. The `catch` path creates a same-origin blob worker:
+  `new Worker(URL.createObjectURL(new Blob(['importScripts(' + JSON.stringify(url) + ');'])))`.
+  The worker bundle is self-contained and classic, so `importScripts` loads it;
+  `script-src ${cspSource}` and `worker-src ${cspSource} blob:` allow this.
+- The inline bootstrap itself needs the nonce; all extension assets are local.
+
+Production builds set `minify: true` and omit inline sourcemaps for extension,
+webview, and workers; development builds use inline sourcemaps for debugging.
+
+### Overlay and geometry queries
+
+`#monaco-editor` and `#drawing-overlay` are absolute-positioned siblings with
+identical bounds inside `#editor-shell`. The SVG sits above Monaco and has
+`pointer-events: none` unless drawing mode adds `is-drawing` (pseudo-class
+`.drawing-overlay.is-drawing { pointer-events: auto; }`); strokes themselves use
+`pointer-events="none"`.
+
+`MonacoEditorHost` exposes the geometry used by drawing:
+
+- `getMetrics()`: `charWidth` from Monaco `fontInfo.typicalHalfwidthCharacterWidth`
+  (fallback `spaceWidth`, then `fontSize * 0.6`) and `lineHeight` from
+  `fontInfo.lineHeight` (fallback configured line height, then round
+  `fontSize * 1.5`).
+- `getAnchorOrigin(line)`: viewport-relative top-left of the anchor line's text
+  origin: `x = layoutInfo.contentLeft - getScrollLeft()`,
+  `y = getTopForLineNumber(line) - getScrollTop()`. Returns `null` for invalid or
+  out-of-range lines.
+- `locateLineAtClientPoint(clientX, clientY)`: calls
+  `editor.getTargetAtClientPoint(clientX, clientY)` and uses the returned
+  position when valid; otherwise falls back to a binary search over
+  `getTopForLineNumber` against the editor DOM bounds and scroll offsets, so clicks
+  in empty space or the margin still resolve to a line (column 0).
+
+## 5. Text synchronization
+
+The authoritative text is `vscode.TextDocument`. The webview's Monaco model is a
+synchronized editable copy.
+
+### Protocol messages
+
+`src/shared/protocol.ts` defines the shared unions. Webview -> host messages are
+all validated at runtime by `parseWebviewMessage`; malformed messages are ignored
+and logged, never applied.
+
+| Direction | Type | Payload / purpose |
+| --- | --- | --- |
+| webview -> host | `ready` | Webview bootstrapped; host answers with `init` once storage load completes. |
+| webview -> host | `edit` | `requestId`, `baseVersion` (document version the model was based on), full `text` (<= 20,000,000 chars). |
+| webview -> host | `save` | Ask host to call `document.save()`. |
+| webview -> host | `createFreehand` | `strokeId` (`[A-Za-z0-9_-]{1,128}`), 1-based `line`, 0-based `column`, validated `points` (1..6000), validated `style`. |
+| webview -> host | `fatal` | Webview failed to start; host logs and shows an error message. |
+| host -> webview | `init` | Full initial state: session/document ids, relative path, language, text, version, EOL, annotations, settings, theme. |
+| host -> webview | `documentChanged` | New document `version`, `text`, `eol`, optional `originSessionId`. |
+| host -> webview | `editAck` | Ack for `requestId` with new document `version`. |
+| host -> webview | `resync` | Request id (optional), authoritative `version`, `text`, `eol`. |
+| host -> webview | `annotationsUpdated` | Authoritative annotation array, optional `acknowledgedStrokeId`. |
+| host -> webview | `annotationFailed` | `strokeId` and error message; webview removes pending stroke. |
+| host -> webview | `command` | `toggleDrawingMode`. |
+| host -> webview | `settingsChanged` | Re-read `EditorSettings`. |
+| host -> webview | `themeChanged` | New `ThemeKind`. |
+| host -> webview | `notice` | `info` / `warning` / `error` message for the notice area. |
+
+### Webview -> host edits
+
+`DocumentSync` listens to `model.onDidChangeContent`. While not applying host
+text, local edits schedule a microtask flush:
+
+- At most one edit request is in flight. Any local edits made while waiting are
+  coalesced; the next flush sends the latest full model text after ACK.
+- The request carries `baseVersion = hostVersion` and the latest model text.
+- On the host, `handleEdit` runs inside the session's serialized queue:
+  - If `document.version !== baseVersion`, the host does not apply the edit; it
+    replies `resync` with its current version/text/eol. This prevents overwriting
+    a concurrent external change.
+  - Otherwise it computes `diffText(currentText, message.text)` (a single minimal
+    UTF-16 replacement range, surrogate-pair safe). No diff -> `editAck` without a
+    WorkspaceEdit.
+  - It applies `WorkspaceEdit.replace(uri, range, diff.text)` tagged with a
+    `pendingOrigins` entry (session id + unique token) so the resulting
+    `onDidChangeTextDocument` event can be recognized as this session's own echo.
+  - Success -> `editAck` with the new document version. Failure or exception ->
+    `resync` with current host text.
+- `src/core/textDiff.ts` computes the longest common prefix/suffix without
+  splitting surrogate pairs and exposes `applyTextDiff` for tests.
+
+### Host -> webview updates and echo suppression
+
+`DescriptEditorProvider.onDocumentChanged` handles every `TextDocument` change:
+
+1. Re-split lines and reconcile annotations against VS Code-provided content
+   changes (section 6). If anchors changed, persist annotations asynchronously
+   (errors logged, never dropping annotations).
+2. Take and clear any `pendingOrigins` entry for the URI. If its session id
+   matches this session and the document is initialized, the change is this
+   webview's own echo: no `documentChanged` is sent back (avoiding loops).
+3. Otherwise send `{ type: 'documentChanged', version, text, eol, originSessionId }`
+   to the initialized webview.
+4. If anchors changed, also send `annotationsUpdated`.
+
+In the webview:
+
+- `handleDocumentChanged` ignores messages whose `originSessionId` equals its own
+  session id. If an edit is in flight, the message is saved as `deferredExternal`
+  to wait for the pending ACK/resync; otherwise it calls `reconcileExternal`.
+- `handleEditAck` requires a matching `requestId`; it clears `inFlight`, updates
+  `hostVersion`, sets `acknowledgedText = sent.text`, then reconciles a newer
+  deferred external state if present, and flushes remaining local input.
+- `handleResync` clears the matching in-flight request (or any if no request id),
+  then calls `reconcileExternal` with authoritative host text.
+
+### Rebasing unacknowledged local input
+
+`reconcileExternal(hostText, version, eol)` computes
+`rebaseText(acknowledgedText, localText, hostText)` so unsaved local typing made
+after the last ACK is not lost when host text arrives. `applyExternal` applies the
+diff to Monaco using `editor.executeEdits('descript-host', ...)` under
+`applyingHost = true` (prevents echo), updates EOL via `model.setEOL`, updates
+`hostVersion`, and sets `acknowledgedText` to the authoritative host text while
+keeping rebased local text in the model. A subsequent `flush()` sends the rebased
+local text as the next edit.
+
+`rebaseText(base, local, host)` in `src/core/textDiff.ts` combines two
+single-range diffs from the same base:
+
+- If only one side changed, use that side.
+- Concurrent insertions at the same offset: host insertion first, then local
+  insertion.
+- Disjoint local-before-host: apply local diff at unchanged offsets to host text.
+- Disjoint host-before-local: shift local offsets by the host replacement length
+  and apply.
+- Overlapping replacements: replace the union range with host replacement text
+  followed by local replacement text, preserving both sides rather than dropping
+  either. This is a deliberately small sync merge, not a general merge tool.
+
+## 6. Annotations, geometry, and drawing flow
+
+### Data model
+
+`src/models/Annotation.ts` defines schema version 1 and limits:
+
+- `MAX_ANNOTATIONS_PER_FILE = 2000`, `MAX_POINTS_PER_STROKE = 6000`,
+  `MAX_LINE_TEXT_LENGTH = 2000`, `MAX_CONTEXT_LINE_LENGTH = 500`,
+  `MAX_ABS_COORDINATE = 100000`, width 0.5..32, default `#F97316` and width 3,
+  coordinate rounding to 4 decimal places.
+- `LineAnchor`: `line` (1-based resolved), `column` (0-based), normalized
+  `lineText`, FNV-1a 8-hex `fingerprint`, up to two normalized `contextBefore` and
+  `contextAfter` lines, `originalLine` (first captured line), `orphaned`, optional
+  `orphanReason` (`deleted | changed | unmatched`), and `confidence` (0..1).
+- `StrokePoint`: `x` in character cells, `y` in line heights, both relative to the
+  anchor line's text origin (column 1 text start, top of line).
+- `StrokeStyle`: `color` (`#rgb` or `#rrggbb`, normalized) and `strokeWidth` in
+  CSS pixels.
+- `FreehandAnnotation`: `id`, `type: 'freehand'`, `anchor`, `points`, `style`,
+  `createdAt`, `updatedAt`. The union type leaves room for future kinds.
+- `AnnotationDocument`: `schemaVersion`, optional `generator`, `document.path`
+  (workspace-relative POSIX path), `annotations`, `updatedAt`.
+
+### Capturing a freehand stroke
+
+1. The toolbar button, command, or `Esc` toggles `FreehandController`. Enabling
+   adds `is-drawing` to the SVG overlay (capturing pointer events) and focuses
+   Monaco so keyboard editing remains available when drawing is off.
+2. On `pointerdown`, only primary button 0 is accepted. `FreehandController` maps
+   the client point with `host.locateLineAtClientPoint` to the document line and
+   column under the pointer. That line is the gesture's **anchor line**. If line
+   or anchor origin cannot be resolved, the gesture is ignored.
+3. The first point is converted with `viewportPointToUnits`:
+   `x = (viewportX - anchorOrigin.x) / charWidth`,
+   `y = (viewportY - anchorOrigin.y) / lineHeight`, using SVG-relative viewport
+   coordinates. The controller calls `setPointerCapture` (best effort) so dragging
+   outside the SVG still delivers events.
+4. On `pointermove`/`pointerup`, each new point is converted relative to the same
+   anchor line and skipped if it duplicates the previous unit point. Points are
+   capped at `MAX_POINTS_PER_STROKE`. Live rendering uses the same overlay path
+   builder; releasing finishes and calls `onComplete`.
+5. Pointer cancel, lost capture, disabling drawing, or disposing cancels the live
+   gesture. `cancelActive` clears `active` before releasing capture to avoid
+   synchronous `lostpointercapture` re-entrancy.
+6. In `main.ts`, `onStrokeComplete` assigns a temporary `strokeId`, stores a
+   `PendingStroke` for optimistic rendering, and posts `createFreehand` with the
+   anchor line/column, points, and style. The host chooses the persistent UUID.
+
+### Host commit and autosave
+
+On `createFreehand`:
+
+1. The host checks the requested line still exists in the current document; if
+   not, it posts `annotationFailed` with the stroke id.
+2. It builds a `FreehandAnnotation` with a host-generated UUID and
+   `captureLineAnchor(lines, line, column)` from the current document text.
+3. It appends the annotation to `session.annotations` and awaits
+   `storage.save(session.relativePath, session.annotations)` (validated, atomic,
+   queued per file). Document-change reconciliation may run while that save is in
+   flight.
+4. On success, it posts `annotationsUpdated` with `acknowledgedStrokeId`; the
+   webview removes the pending stroke and renders the authoritative annotation.
+5. On failure, it removes the annotation **by id from the current array** (which
+   may include reconciled anchors), logs the error, posts `annotationFailed`, and
+   posts the corrected `annotationsUpdated`; the webview drops the pending stroke
+   and shows an error notice. No unsaved annotation remains drawn.
+
+### Rendering from geometry
+
+`DrawingOverlay` listens to Monaco scroll, layout, and configuration changes, model
+content changes, and a `ResizeObserver` on `#editor-shell`, and coalesces renders
+with `requestAnimationFrame`.
+
+For each annotation (skipping `orphaned` ones), pending stroke, and live stroke:
+
+1. Resolve the current anchor origin with `host.getAnchorOrigin(annotation.anchor.line)`.
+2. Convert stored points with `unitsToViewportPoint`: `x = origin.x + point.x *
+   charWidth`, `y = origin.y + point.y * lineHeight`.
+3. Build a smooth SVG path with quadratic midpoint smoothing
+   (`buildSmoothPath`): one point becomes a tiny line segment visible via round
+   caps; two points become a line; three or more use `M first` then `Q` through
+   each intermediate point to the midpoint with the next, ending with `L last`.
+4. Emit `<path>` elements with `fill="none"`, theme-independent explicit stroke
+   color/width, round caps/joins, `pointer-events="none"`, and
+   `data-descript-stroke="annotation:<id>"` (or `pending:<id>`, `live-stroke`).
+   The overlay is cleared and rebuilt from a `DocumentFragment`.
+
+Because stored points are in relative units and the anchor origin is queried from
+Monaco each frame, scrolling, resizing, wrapping, font or line-height changes, and
+editing lines above the anchor all move/rescale the rendered path without mutating
+stored points. Orphaned annotations are intentionally not drawn at a guessed
+location; the toolbar badge reports how many are preserved but hidden.
+
+The overlay also computes the orphan count and updates the toolbar badge
+(`1 orphaned` / `N orphaned`, hidden when zero).
+
+## 7. Anchoring and reconciliation
+
+Anchoring is pure (`src/core/anchoring.ts`) and locks the core product invariant:
+recover what can be matched reliably, mark the rest orphaned with the original
+fingerprint intact, never silently delete, and never silently attach a deleted
+annotation to unrelated code.
+
+### Capturing anchors
+
+`captureLineAnchor(lines, line, column)`:
+
+- clamps line to the document (documents always have at least one line);
+- trims the 0-based column to the raw line length;
+- normalizes whitespace for `lineText` (`\s+` -> single space, trim) and truncates
+  to limits;
+- computes the 8-hex FNV-1a `fingerprint` of normalized text;
+- captures up to two normalized lines before and after as context;
+- sets `originalLine = line`, `orphaned = false`, `confidence = 1`.
+
+`originalLine` remains the first captured line even after later accepted matches
+move the anchor; `line` is the current resolved line.
+
+### Applying explicit document changes
+
+`reconcileAfterChanges(annotations, changes, newLines)` receives VS Code change
+ranges relative to the pre-change document, sorts them, and maps each anchor's
+line:
+
+- Compute the 0-based/1-based start and end lines of each change and
+  `lineDelta = insertedLineBreaks - removedLines`.
+- A change whose range ends before the first character of the anchor line only
+  shifts it. The special boundary case (range ends at character 0 of the anchor
+  line) counts as "before", covering pressing Enter at column 0 or deleting all
+  lines above an anchor; this avoids falsely flagging a pure shift as a deletion.
+- A change that touches any content of the anchor line marks the anchor as
+  affected: `deleted` when it is a full-line deletion (`text === ''`, start/end
+  columns 0, end line > start line), otherwise `changed` (a deletion reason takes
+  precedence).
+- Shifted lines are clamped to the new document's line count and used as hints for
+  `resolveAnnotations(..., hints, preferredOrphanReasons)`.
+
+### Resolution rules
+
+`resolveAnchor(anchor, context, hintLine, preferredOrphanReason)` scores candidate
+lines using:
+
+- `lineScore`: 1 for exact normalized equality; otherwise
+  `0.65 * levenshteinSimilarity + 0.35 * tokenJaccard`; for empty anchors only
+  empty candidates score 1.
+- `contextScore`: weighted similarity (`fastSimilarity`: token Jaccard plus prefix
+  match) of up to two context lines above and below, giving closer context lines
+  higher weight.
+- `proximity = 1 - min(1, |candidate - hint| / 100)`.
+- Total score uses `0.68 * lineScore + 0.22 * contextScore + 0.10 * proximity`, or
+  for empty-line anchors `0.45 * lineScore + 0.45 * contextScore + 0.10 * proximity`.
+
+Candidate lines include the hint line, exact matches of the stored line text,
+clusters from identifier tokens (top 12 token-overlap candidates), lines adjacent
+to context matches (which finds moved blocks and disambiguates duplicates/blank
+lines), and the +-50 line window around the hint. A best candidate must remain
+competitive with the hint target within 0.03 to win at the hint.
+
+Resolution steps:
+
+1. **At the hint line:** accept if the line text is exact and score >= 0.82, or
+   lineScore >= 0.55 and score >= 0.66, or (empty anchor) target score >= 0.62,
+   and the target is competitive. `refreshAnchor` captures fresh line text/
+   context/confidence at the hint line while preserving `originalLine`, clearing
+   `orphaned`.
+2. **Elsewhere:** accept the best candidate if its lineScore passes the valid-line
+   threshold (exact for empty anchors, >= 0.55 otherwise) and total score >= 0.62.
+   This handles moved or moderately rewritten lines and orphan recovery.
+3. **Otherwise orphan:** keep the **original** stored lineText/fingerprint/context
+   (do not overwrite with unrelated candidate text), set `orphaned: true`, record
+   `orphanReason`, place `line` at the hint, and set confidence from the
+   candidate/hint score. On load-time resolution without explicit edits, the
+   reason is heuristic: `changed` if the old normalized line text still exists
+   somewhere or was empty, otherwise `deleted`; an already orphaned anchor keeps
+   its existing reason.
+
+`resolveAnnotations` returns `{ annotations, changed, changedIds, orphanedIds,
+recoveredIds }` where unchanged anchors keep object identity. Because orphaned
+anchors retain their original lineText/fingerprint, undoing the deletion or later
+restoring that line lets a subsequent reconciliation recover the annotation
+(clearing `orphaned`, updating position/confidence, and persisting). Already good
+anchors that still match stay in place; duplicate lines are disambiguated by
+context.
+
+Load-time reconciliation runs once when the custom editor opens with no explicit
+edit ranges (hints = stored lines). Changes made while the document is open run
+through `onDidChangeTextDocument` with explicit change ranges.
+
+## 8. Storage and trust boundary
+
+### Layout and path encoding
+
+`AnnotationStorage` stores data under `<workspaceRoot>/.descript/annotations/`.
+The storage directory is fixed to `.descript` in v0.2.0 (`normalizeStorageDirectory`
+still supports a relative override for tests/embedding).
+
+`src/storage/paths.ts`:
+
+- `normalizeRelativePath` converts backslashes to `/`, strips leading `./`,
+  collapses duplicate `/`, rejects absolute paths, drive letters, empty segments,
+  `.`/`..`, and NUL. It returns a POSIX workspace-relative path.
+- `encodePathSegment` percent-encodes Windows-illegal characters
+  (`<>:"|?*%\` plus control chars), trailing dots/spaces, and the first character
+  of Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`,
+  `LPT1`..`LPT9`, with optional extension). Encoding `%` itself and the reserved
+  initial character keeps the mapping reversible and collision-free (for example
+  `con.ts` -> `%63on.ts`, while literal `%63on.ts` encodes `%` -> `%2563on.ts`).
+- `annotationFileRelativePath(rel)` produces
+  `.descript/annotations/<encoded segments>.json`; full relative path segments
+  are preserved so equal basenames in different directories do not collide.
+- `decodePathSegment` and `sourcePathFromAnnotationFile` invert the layout.
+- `absoluteFromRelative(root, relative)` resolves and verifies the result stays
+  inside the workspace root.
+
+### Validation
+
+`src/shared/validation.ts` is the data trust boundary and is used both for webview
+messages and storage load/save:
+
+- `validateStrokePoint` requires finite integer-ish/number coordinates within
+  limits, rounded to 4 decimals.
+- `validateStrokeStyle` normalizes hex colors and clamps width into 0.5..32.
+- `validateLineAnchor` validates line/column bounds, normalized line text/context
+  lengths, fingerprint format, orphan state/reason, and confidence range.
+- `validateAnnotationDocument` checks `schemaVersion === 1` (future/unknown versions
+  are rejected, triggering backup on load), `document.path` matches the expected
+  workspace-relative path, annotation count and ids uniqueness/types, point count,
+  and timestamps. It rebuilds sanitized copies so callers cannot mutate stored
+  objects accidentally.
+- `parseWebviewMessage` separately validates each host-bound message type and
+  reconstructs sanitized payloads; invalid messages return `undefined`.
+
+### Load behavior
+
+`storage.load(relativePath)`:
+
+- Resolves the file path and tries to read UTF-8 JSON.
+- `ENOENT` returns `{ data: null, exists: false }`; **no directories or files are
+  created by reading**.
+- On valid data returns `{ data, exists: true }` after validation.
+- On JSON parse error or validation failure, renames the file to
+  `<file>.corrupt-<ISO timestamp>` (with a numeric suffix on collision; copy+delete
+  fallback if rename fails), logs a warning, and returns `{ data: null, exists:
+  true, backupPath, warning }`. The corrupt file is never overwritten or deleted.
+
+### Save behavior and invariants
+
+`storage.save(relativePath, annotations)`:
+
+- **Zero annotations:** enqueued per absolute file path. Inside the queue it
+  inspects the existing file (so corruption that appeared after an earlier
+  load/save is still backed up), removes the current file if present, prunes empty
+  directories up to and including `.descript/` (stopping at the workspace storage
+  root; if a backup file lives in the directory, pruning stops naturally), and
+  returns `{ filePath: null, removed, annotationCount: 0 }`.
+- **Non-zero annotations:** builds an `AnnotationDocument` (`schemaVersion: 1`,
+  generator `descript/0.2.0`, normalized `document.path`, annotations,
+  `updatedAt`), validates it with `validateAnnotationDocument` (throwing
+  `StorageError('INVALID_DATA')` before touching disk if invalid), serializes
+  pretty JSON with trailing newline.
+- Enqueued per absolute path (`writeQueues` promise chain) so concurrent saves for
+  the same file serialize. Before writing, it **always inspects the current file**
+  again: a corrupt file is moved to `.corrupt-*` before the fresh write. The
+  inspection is deliberately not cached because external corruption can happen
+  after any earlier load or save.
+- `atomicWrite` writes a random temp file (`<file>.<pid>.<base36 time>.<random>.tmp`)
+  and renames it over the destination; on Windows rename-over-existing failures it
+  falls back to remove-then-rename while keeping the temp file until the rename
+  succeeds. On failure the temp file is removed and a `StorageError('IO')` is
+  thrown.
+- Callers keep their own annotation array; validation clones into a new document.
+
+Other host invariants:
+
+- If persisting reconciled anchors fails during load, the provider keeps the
+  reconciled in-memory annotations and opens the document with a warning rather
+  than discarding user annotations.
+- If autosaving a new freehand fails, the provider rolls back by annotation id,
+  removes the optimistic pending stroke in the webview, and shows an error notice.
+- Session messages are serialized through `session.queue`, so edits, saves,
+  freehand commits, and anchor persistence initiated from messages cannot
+  interleave out of order. `createFreehand` failure rollback filters the current
+  array by id because anchor reconciliation may have updated/replaced entries
+  during an await.
+- The annotation JSON is never written into source files. `.descript/` is the
+  only storage location this version reads or writes.
+
+## 9. Theme, settings, and UI details
+
+- `src/editors/editorSettings.ts` reads settings per document URI and language id.
+  `asNumber`/`asBoolean`/`wordWrapMode` sanitize unexpected values; font size is
+  clamped 6..100, line height 0..200 (0 means Monaco default), tab size 1..16,
+  word-wrap column 20..1000, and stroke width 0.5..32. Invalid color falls back
+  to `#F97316`. `readThemeKind()` maps VS Code's active color theme to
+  `light | dark | high-contrast | high-contrast-light`.
+- The toolbar uses VS Code CSS variables (`--vscode-button-*`,
+  `--vscode-panel-border`, `--vscode-foreground`, warning/error colors, etc.) with
+  fallbacks so it stays readable without injected theme variables (unit tests,
+  harness). The webview body exposes `data-descript-state`
+  (`loading|ready|error`), `data-drawing`, `data-annotation-count`, and
+  `data-orphan-count` for styling and diagnostics.
+- Notices auto-hide after 4 seconds for info and 8 seconds for warning/error. An
+  error during initialization shows an error overlay and posts `fatal`.
+- Status text reflects loading, Freehand idle, Drawing mode instructions,
+  `Anchored to line N — release to save`, or `Anchored` while active.
+
+## 10. Validation and test coverage
+
+`npm test` compiles plain-Node sources and tests via `tsconfig.test.json` into
+`.test-out/` and runs `node --test .test-out` (60 test cases plus the empty
+`helpers.js` file, reported as 61 passing). Coverage by area:
+
+- `test/anchoring.test.ts` (16): anchor capture/normalization/fingerprint/context,
+  deterministic shifts and undo, edits below, small/rewrite/deletion orphans,
+  duplicate context disambiguation, fuzzy moves, boundary deletions, load
+  reconciliation, confidence/recovery.
+- `test/geometry.test.ts` (7): unit conversion round-trips, scaling/font metric
+  changes, SVG smoothing for 0/1/2/many points, rounding.
+- `test/languages.test.ts` (2): alias mapping, unknown language fallback.
+- `test/textDiff.test.ts` (9): single-range diffs, surrogate pairs, rebase merge
+  cases (same-offset insertions, disjoint edits, overlaps, unchanged fast paths).
+- `test/storage.test.ts` (15): path safety/encoding/collision-free reserved names,
+  readable round-trips, read creates nothing, zero pruning, corrupt backup, write
+  serialization/atomic behavior, write-time corruption detection after load and
+  on removal, validation errors before writes, confinement.
+- `test/validation.test.ts` (8): anchor/annotation/style/document validation,
+  schema version refusal, bounds, webview protocol parsing.
+- `test/html.test.ts` (3): HTML shell/CSP assertions, nonce/worker bootstrap,
+  `getWorker`/blob `importScripts` fallback.
+
+Browser harness and real Extension Development Host checks are described in
+[`DEVELOPMENT.md`](DEVELOPMENT.md). The real-host check matters especially for the
+worker CSP path, which a same-origin static harness cannot fully exercise.
+
+## 11. Tradeoffs and extension points
+
+- **Custom editor instead of native overlay:** a full editor surface must be
+  provided inside the webview, so VS Code's native features from other extensions
+  are not available there. In exchange, drawing overlay geometry is fully under
+  our control with stable APIs and the real document remains synchronized.
+- **Relative point units instead of storing screen pixels:** rendered strokes
+  scale with font metrics and follow anchor lines without mutating points. Word
+  wrap or horizontal scrolling changes the visual relationship between a fixed
+  anchor origin and wrapped text segments, but the stroke remains attached to the
+  anchor line; the MVP disables no wrapping feature and simply recomputes origin
+  and metrics.
+- **Single-line anchors:** current product scope anchors to the line where the
+  gesture starts, not a multi-line block. The model keeps line/column/context/
+  fingerprint extensible; a future version could add a block anchor type without
+  changing point storage.
+- **Full-text edit payloads:** simple and compatible with undo/redo/external
+  changes; diffing to a single range keeps WorkspaceEdit minimal. Very large
+  edits are bounded by the 20M-character message cap.
+- **Adding a message:** update the union and runtime parser in
+  `src/shared/protocol.ts`, handle it in `DescriptEditorProvider` (host input must
+  be validated) and/or `src/webview/main.ts`, and add protocol/unit tests.
+- **Adding a setting:** add it to `contributes.configuration` in `package.json`,
+  read/sanitize it in `src/editors/editorSettings.ts`, add it to `EditorSettings`,
+  apply it in `MonacoEditorHost`/main as needed, and document it.
+- **Adding an annotation kind:** extend the discriminated union/validation in
+  `src/models/Annotation.ts` and `src/shared/validation.ts`, render it in
+  `DrawingOverlay`, and add geometry/validation tests. Keep orphan preservation
+  and the `.descript/annotations/*.json` layout.

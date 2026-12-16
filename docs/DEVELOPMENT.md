@@ -1,14 +1,17 @@
 # Developing Descript
 
-This guide covers local setup, debugging inside VS Code, the browser demo, automated tests, and packaging.
+This guide covers local setup, running and testing in the VS Code Extension
+Development Host, automated tests, debugging, packaging, and common issues.
 
 ## Prerequisites
 
-- **Node.js 18+** and npm for building and testing. **Node 20+ is required for packaging and publishing**: `@vscode/vsce` 3.x declares `engines.node >= 20` and crashes on Node 18.17 with `ReferenceError: File is not defined`. Use Node 20 LTS (or newer) when running `vsce package` / `vsce publish`.
-- **VS Code 1.90 or newer** for running the extension (`engines.vscode` is `^1.90.0`).
-- Optional for browser QA scripts: Microsoft Edge (Chromium) and `playwright-core` (not a declared dependency; see [Browser demo and QA](#browser-demo-and-qa)).
-
-No global VS Code extension generator is needed; everything is checked in.
+- **Node.js 18+** and npm for building and testing. **Node 20+ is required for
+  packaging and publishing**: `@vscode/vsce` 3.x declares `engines.node >= 20` and
+  can crash on Node 18 with `ReferenceError: File is not defined`. Building and
+  unit tests work on Node 18; use Node 20 LTS or newer for `vsce package` /
+  `vsce publish`.
+- **VS Code 1.90 or newer** (`engines.vscode` is `^1.90.0`).
+- No global extension generator is needed; everything is in the repository.
 
 ## Install and build
 
@@ -17,199 +20,307 @@ npm install
 npm run compile
 ```
 
-`npm run compile` runs `tsc --noEmit` and then `node esbuild.mjs`, producing:
+`npm run compile` first runs `tsc --noEmit` (`check-types`), then `node esbuild.mjs`,
+which builds:
 
-- `dist/extension.js` — extension host bundle (CJS, `vscode` external)
-- `dist/webview.js` and `dist/webview.css` — webview bundle (IIFE)
-- `demo/dist/demo.js` and `demo/dist/demo.css` — dev-only browser demo
+- `dist/extension.js` - extension host bundle (CJS, `vscode` external)
+- `dist/webview.js` and `dist/webview.css` - webview bundle (IIFE)
+- `dist/workers/editor.worker.js`, `ts.worker.js`, `json.worker.js`,
+  `css.worker.js`, `html.worker.js` - self-contained Monaco workers (IIFE)
 
-`npm run watch` rebuilds the extension, webview, and demo on change. VS Code's default build task starts it for you.
+Development builds include inline sourcemaps and unminified code, so `dist/` is
+large. `npm run package` sets `--production` (minified, no sourcemaps). There is
+no browser demo or Playwright QA script checked into v0.2.0; validation is through
+unit tests plus the Extension Development Host.
 
 ### npm scripts
 
 | Script | What it does |
 | --- | --- |
-| `npm run compile` | Typecheck all of `src/**` and `demo/**`, then build extension, webview, and demo. |
-| `npm run watch` | Same builds in watch mode (esbuild contexts). |
-| `npm run check-types` | `tsc --noEmit` only. Does not typecheck `test/`. |
-| `npm test` | Compile tests with `tsconfig.test.json` into `.test-out/` and run `node --test .test-out`. |
-| `npm run test:compile` | Compile tests only. |
-| `npm run demo` | Serve `demo/` at `http://127.0.0.1:4173/` (see below). |
-| `npm run package` | Production build (`--production`: minified, no demo, no sourcemaps). |
-| `npm run vsce:package` | Production build, then `vsce package --no-dependencies`. |
-| `npm run vsce:publish` | Production build, then `vsce publish --no-dependencies`. |
+| `npm run compile` | `check-types` + build extension, webview JS/CSS, and Monaco workers. |
+| `npm run watch` | Rebuild all of the above in esbuild watch mode. |
+| `npm run check-types` | `tsc --noEmit` for `src/**` (tests are typechecked by `npm test`). |
+| `npm test` | Run `test:compile`, then `node --test .test-out`. |
+| `npm run test:compile` | Emit test build into `.test-out/` using `tsconfig.test.json`. |
+| `npm run package` | Production build (`--production`: minified, no sourcemaps). |
+| `npm run vsce:package` | `npm run package` then `vsce package --no-dependencies`. |
+| `npm run vsce:publish` | `npm run package` then `vsce publish --no-dependencies`. |
 
-## Debugging in VS Code (F5)
+## Run and test in the Extension Development Host
 
-The repository contains launch configurations in `.vscode/launch.json` and tasks in `.vscode/tasks.json`.
+### F5 workflow
 
-1. Open the repository root (`E:\Descript` or your checkout) in VS Code.
+1. Open the repository root in VS Code.
 2. Press `F5` and choose **Run Descript Extension**.
-   - It starts the `npm: watch` background task.
-   - It launches an Extension Development Host with `${workspaceFolder}/sample` as the workspace, because `sample/` is seeded with annotations.
+   - Its `preLaunchTask` starts the background `npm: watch` task.
+   - It launches an Extension Development Host with `sample/` as the workspace.
 3. In the Extension Development Host, open `sample/src/checkout.ts`.
-4. Press `Ctrl+Alt+D` (Cmd+Alt+D on macOS) or run **Descript: Open Visual Canvas Beside** from the Command Palette. The canvas opens beside the native editor and should switch to **Companion** mode.
-5. To edit code inside the canvas instead, close the native editor tab for that file (the canvas returns to Canvas mode), or run **Descript: Open Visual Canvas** without a native editor open.
+   - Because `descript.editor` has `priority: "default"`, the file opens in the
+     **Descript Editor**, not the standard text editor.
+   - You should see Monaco with line numbers/syntax highlighting, a purple seeded
+     frame anchored to line 34, and a **1 orphaned** badge (the second seeded
+     annotation intentionally points at removed code).
+4. Press `Ctrl+Alt+D` (`Cmd+Alt+D` on macOS) or click **Draw**. Drag with the left
+   mouse button across several lines and release. The status shows `Anchored to
+   line N` while drawing; after release the stroke is saved immediately to
+   `sample/.descript/annotations/src/checkout.ts.json` (three annotations now).
+5. Toggle drawing off (button again, `Ctrl+Alt+D`, or `Esc`), then verify the
+   behaviors below.
 
-There is also **Run Descript Extension (no sample workspace)** if you want to pick your own folder.
+There is also **Run Descript Extension (no sample workspace)** if you want to
+open your own local folder.
 
-### What to try in the sample workspace
+### Terminal alternative
 
-`sample/src/checkout.ts` has seven annotations:
+Use the `code` CLI with a separate user-data/extensions directory so the dev host
+does not collide with your normal VS Code profile:
 
-- a dashed rectangle around `CheckoutPipeline` (with a text callout),
-- a sticky note near the authorization guard,
-- an arrow and a hand-drawn circle,
-- an attached screenshot image,
-- one intentionally **orphaned** annotation.
-
-Exercise these paths:
-
-1. **Companion mode:** With the canvas beside the native editor, the toolbar pill reads **Companion**. Typing in the canvas should be blocked (CodeMirror is read-only, and the host rejects edits). Edit in the native editor instead; annotations should shift when you insert lines above them and the canvas should follow the native editor's scroll.
-2. **Anchor editing:** Delete the `prepare(...)` method or the whole class in the native editor. Its annotations should become orphaned (warning styling + banner) but remain visible and stored. Press `Ctrl+Z` in the native editor; the annotation should recover to its original lines if the fingerprint matches. Alternatively select the orphan and click **Re-anchor** in the banner (it attaches to the cursor line; in companion mode put the cursor on the target line in the native editor first, or move the cursor in the canvas).
-3. **Canvas mode:** Close the native editor tab for `checkout.ts`. The canvas becomes editable. Type in the canvas and confirm the native editor (reopened beside it, or the Explorer's dirty dot) reflects the change and VS Code's save (`Ctrl+S`) persists it.
-4. **Drawing:** Draw rectangles, ellipses, arrows, freehand strokes, text, and sticky notes. Select, move, resize, nudge with arrow keys, change style in the Style panel, erase with the eraser, undo/redo with `Ctrl+Z` / `Ctrl+Shift+Z`.
-5. **Images:** Paste a screenshot from the clipboard, drag-drop an image file, or click **Add image**. Check that a content-addressed file appears in `sample/.descript/assets/`.
-6. **Orphan recovery by undo:** Delete an annotated line, watch the annotation orphan, then undo in the source editor and watch it snap back.
-7. **File rename:** Rename `src/checkout.ts` to `src/checkout-pipeline.ts` in the Explorer. The file under `.descript/files/src/` and its `document.path` should be updated, and the annotation total should remain 7.
-8. **Explorer and status bar:** Open the Descript activity-bar view to navigate annotations; check the status bar shows the count and the orphan warning.
-9. **Cleanup:** Delete the image annotation and run **Descript: Clean Up Unused Assets**; the unreferenced asset should be removed. Delete all annotations for a file and confirm its `.descript` record disappears (and `.descript/` itself disappears when nothing remains).
-10. **Themes and sizing:** Switch between dark, light, and high-contrast themes; resize the canvas narrow and wide; change `editor.fontSize` and `descript.annotationFontScale`.
-
-Reset the sample if you change it while testing:
-
-```bash
-git checkout -- sample   # if the repository is under git
+```powershell
+code --extensionDevelopmentPath="$PWD" `
+  --user-data-dir="$env:TEMP\descript-dev" `
+  --extensions-dir="$env:TEMP\descript-dev-ext" `
+  "$PWD\sample"
 ```
 
-or re-create `sample/src/checkout.ts` edits manually (the seeded annotation JSON lives in `sample/.descript/`).
+```bash
+code --extensionDevelopmentPath="$PWD" \
+  --user-data-dir="$TMPDIR/descript-dev" \
+  --extensions-dir="$TMPDIR/descript-dev-ext" \
+  "$PWD/sample"
+```
 
-### Where to set breakpoints
+Run `npm run compile` once before launching this way so `dist/` is current.
 
-- Extension host code runs from `dist/extension.js` (inline sourcemaps in development builds) and `src/host/**`, `src/core/**`, `src/storage/**`.
-- Webview code runs in the webview context. Open the webview developer tools from the Command Palette in the Extension Development Host with **Developer: Open Webview Developer Tools**; console output and `debugger` statements work there. Webview `console.log` is also visible there; uncaught errors are forwarded to the `Descript` output channel when reported via the protocol.
-- Use the `Descript` output channel to inspect host logs, validation warnings, and repair/backup events.
+### Smoke checklist for the MVP
 
-## Tests
+1. **Default custom editor and reopen:** `src/checkout.ts` opens in Descript by
+   default. Use **Reopen Editor With...** -> **Text Editor** and back to verify
+   switching. Open a file outside any workspace folder to verify the explanatory
+   error page.
+2. **Monaco rendering and workers:** line numbers and TypeScript highlighting are
+   visible; typing produces no Monaco "falling back to main thread" warning in
+   webview devtools. Worker requests for `dist/workers/*.js` succeed.
+3. **Drawing and autosave:** draw a stroke starting on one line and ending several
+   lines lower. The live stroke follows the pointer, remains visible after
+   release, and a new entry appears in `.descript/annotations/src/checkout.ts.json`
+   with normalized anchor text/fingerprint/context and relative `x`/`y` points.
+   Press `Esc` mid-gesture or disable drawing to cancel an active live stroke.
+4. **Geometry follows code:** scroll the editor, resize the panel, change
+   `editor.fontSize` / `editor.lineHeight` (settings apply live), toggle word wrap
+   if desired, and insert/delete lines above line 34. The seeded frame must move
+   with line 34, not stay at fixed viewport coordinates. Stored JSON points must
+   not change when scrolling/resizing/font changes, only anchor positions after
+   edits.
+5. **Edit synchronization:** with drawing off, type in Monaco. The tab gets a dirty
+   dot; press `Ctrl+S` (handled in the webview and via the `descript.save`
+   keybinding) and verify the file on disk changes. Edit the same file on disk or
+   in another editor/tab: the change flows into Monaco. Try `Ctrl+Z`/`Ctrl+Shift+Z`
+   in Monaco and confirm VS Code's document/undo behavior stays consistent.
+6. **Anchor reconciliation:** make a small in-place edit on line 34 (for example
+   change a variable name slightly) - the frame should remain. Delete all of line
+   34 or substantially rewrite it - the frame disappears and the badge shows
+   `2 orphaned`; the annotation stays in the JSON with `orphaned: true` and keeps
+   its original `lineText`/`fingerprint`. Undo the edit or restore the line - the
+   frame should return and the JSON anchor should recover (`orphaned: false`).
+   The intentionally orphaned second annotation must remain in storage.
+7. **Corruption safety:** close the Descript tab, overwrite the JSON file with
+   invalid JSON or an invalid field, and reopen. The invalid file must be moved to
+   `checkout.ts.json.corrupt-<timestamp>`, a warning notice should appear, and the
+   editor should open with an empty overlay. A backup must also be created if the
+   file is corrupted externally while the editor is open and then a stroke is
+   drawn (the old corrupt file is preserved before the new valid write).
+8. **Themes and settings:** switch VS Code between dark, light, high-contrast, and
+   high-contrast-light themes; Monaco colors and toolbar update. Change
+   `descript.defaultStrokeColor` and `descript.defaultStrokeWidth` (sample sets
+   `#8B5CF6` and `2`); new strokes use the new values while existing strokes keep
+   their stored style.
+9. **Empty state:** close the tab, remove or empty
+   `.descript/annotations/src/checkout.ts.json` (`"annotations": []` is also valid),
+   and reopen. The overlay is empty with no orphan badge. Saving zero annotations
+   removes the per-file entry and prunes empty `.descript/` directories.
+10. **Output channel:** open the **Descript** output channel for host logs,
+    warnings, and errors. Check **Developer: Open Webview Developer Tools** (from
+    the Extension Development Host command palette) for webview/worker console
+    errors.
+
+Restore the sample after experimenting (in a clean checkout where `sample/` is
+tracked):
+
+```bash
+git restore sample
+```
+
+### Where to debug
+
+- **Extension host:** breakpoints work in `src/editors/**`, `src/core/**`,
+  `src/storage/**`, and `src/shared/**`; development builds include inline
+  sourcemaps. Host logs go to the **Descript** output channel.
+- **Webview:** in the Extension Development Host run **Developer: Open Webview
+  Developer Tools** (or right-click inside the webview -> Inspect). Webview source
+  is bundled as an IIFE with inline sourcemaps in development builds. Worker
+  errors and network requests for `dist/workers/*.js` are visible there. Host
+  notices/errors and webview `fatal` messages are also forwarded to the output
+  channel.
+
+## Automated tests
 
 ```bash
 npm test
 ```
 
-This compiles `src/shared`, `src/core`, `src/storage`, and `test/` with `tsconfig.test.json` into `.test-out/` and runs Node's test runner. Expected: **37 passing tests** (plus the empty `helpers.js` file discovered as an empty passing test, which is normal).
+Expected: **61 passing** (60 unit test cases across the seven `*.test.ts` files
+plus the empty `test/helpers.js` file, which Node's test runner discovers as an
+empty passing test file; that is normal). Tests run with Node's built-in test
+runner against plain Node builds of `src/models`, `src/shared`, `src/core`,
+`src/storage`, and `test` emitted to `.test-out/` by `tsconfig.test.json`.
 
-Run a single test file:
+Run a single file or filter by name:
 
 ```bash
 npm run test:compile
 node --test .test-out/test/anchoring.test.js
+node --test --test-name-pattern "corruption" .test-out/test/storage.test.js
 ```
 
-Filter by test name:
+| Test file | Cases | Focus |
+| --- | --- | --- |
+| `test/anchoring.test.ts` | 16 | Anchor capture/normalization/fingerprint/context, deterministic shifts, edits below, small edits/rewrites/line deletions -> orphans with reasons, duplicate-line disambiguation, fuzzy moves, pure shifts at line boundaries, load-time reconciliation and recovery. |
+| `test/geometry.test.ts` | 7 | Unit conversion, scaling with font metrics, SVG path smoothing for 0/1/2/many points, coordinate rounding. |
+| `test/languages.test.ts` | 2 | VS Code -> Monaco language mapping/aliases and plaintext fallback. |
+| `test/textDiff.test.ts` | 9 | Single-range UTF-16 diffs, surrogate pair safety, `rebaseText` for same-position insertions, disjoint before/after edits, overlapping replacements, insertion inside replacement, and unchanged fast paths. |
+| `test/storage.test.ts` | 15 | Path safety/encoding/collision-free reserved names, readable route round-trips, reads create nothing, zero-annotation pruning, corrupt backups, serialized/atomic writes, write-time corruption after load/save including removal, invalid data rejected before touching files, workspace escape rejection. |
+| `test/validation.test.ts` | 8 | Anchor/annotation/payload validation, style clamping, schema version and path checks, `parseWebviewMessage` trust-boundary validation. |
+| `test/html.test.ts` | 3 | HTML shell escaping, CSP nonce/`cspSource`/`blob:` worker directives, Monaco worker bootstrap and `importScripts` fallback. |
 
-```bash
-node --test --test-name-pattern "orphan" .test-out/test/anchoring.test.js
-```
+`npm run check-types` typechecks `src/**`; `test/compile` (part of `npm test`)
+typechecks `test/**` too.
 
-`npm run check-types` covers `src/**` and `demo/**` only; `test:compile` uses `tsconfig.test.json` to typecheck and emit the tests, so type errors in `test/` still fail `npm test`.
+### Browser harness vs. real VS Code
 
-### What is covered by unit tests
+A same-origin Playwright harness is useful for fast UI iteration (it mounts
+`buildEditorHtml` with a mocked `acquireVsCodeApi`, `dist/webview.js`, and local
+worker URLs), but it does **not** reproduce VS Code's cross-origin resource CDN
+webview environment. Always verify worker loading and CSP changes in a real
+Extension Development Host or installed VSIX. Common failure modes:
 
-- `test/anchoring.test.ts` (17 tests): capture/normalization, line insertion/deletion, rename/move fuzzy resolution, far-away moved + renamed blocks, orphan creation and undo recovery, duplicate disambiguation, blank lines, load-time validation, multi-line and partial-line spans, re-anchor, similarity ranking, context building.
-- `test/storage.test.ts` (13 tests): path encoding round-trips, no-op reads, portable layout, zero-annotation pruning, corrupt JSON backup, partial repair backup, asset dedupe/validation, cleanup safety, file/folder renames, manifest rebuild, missing files, asset path confinement.
-- `test/validation.test.ts` (6 tests): valid/invalid payloads, pencil points, unsafe style repair, image asset paths, future schema refusal, webview message protocol parsing.
-
-## Browser demo and QA
-
-The browser demo mounts the **real** `DescriptApp` webview code with a mock transport and a realistic TypeScript sample (`demo/main.ts`). It is built by `npm run compile` (or `watch`) and is not shipped in the VSIX.
-
-```bash
-npm run compile
-npm run demo        # http://127.0.0.1:4173/
-```
-
-`demo/serve.mjs` is a tiny static file server for `demo/` (default port 4173; pass a port as the first argument or set `PORT`). Open the URL in a browser to interact with the canvas without VS Code.
-
-Demo query parameters:
-
-| URL | Shows |
-| --- | --- |
-| `/` | Full demo with eight seeded annotations, including an orphan. |
-| `/?empty=1` | Empty state with the welcome card. |
-| `/?companion=1` | Read-only companion mode (as if the native editor were visible). |
-| `/?scroll=600` | Initial scroll offset in pixels. |
-| `/?clean=1` | Hides the seeded orphan (used for the README hero screenshot). |
-
-`window.__descriptDemo` exposes the app instance for scripting.
-
-### Playwright QA scripts
-
-`demo/qa.mjs`, `demo/inspect.mjs`, and `demo/responsive.mjs` use `playwright-core` (not declared in `package.json` to keep installs lean) and headless Edge. On this machine the Edge path is `C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe`; adjust the `executablePath` in the scripts if yours differs.
-
-```bash
-npm install --no-save playwright-core
-npm run demo          # in another terminal
-node demo/qa.mjs
-node demo/responsive.mjs
-node demo/inspect.mjs
-```
-
-- `qa.mjs` drives the full interaction suite (35 checks: selection/move/resize, drawing, undo/redo, text and note creation, style swatches, eraser, image add, clear-all confirmation + undo, orphan re-anchor, layer toggle, help, scroll persistence, code edit sync, paste image, companion read-only enforcement, console/page errors). It writes screenshots to `demo/qa/` (git-ignored).
-- `responsive.mjs` captures narrow/medium/wide viewport screenshots into `demo/qa/`.
-- `inspect.mjs` is a small diagnostic script that draws a rectangle and text, then prints selection/geometry state and saves `demo/qa/inspect.png` for manual inspection.
-- `DESCRIPT_DEMO_URL` overrides the default URL in all three scripts (for example when serving on another port).
-
-The QA scripts are internal development tools; they are excluded from packaging (`.vscodeignore` ignores `demo/**`).
+- A direct cross-origin `new Worker(url)` throws `SecurityError` in real VS Code
+  webviews; `src/webview/html.ts` catches this and falls back to a same-origin
+  blob worker containing `importScripts(url)`. The CSP includes
+  `script-src 'nonce-${nonce}' ${cspSource}` and
+  `worker-src ${cspSource} blob:` for this path.
+- Do not switch back to `getWorkerUrl`: Monaco 0.58 wraps its result in a blob
+  module worker with dynamic `import()`, which is incompatible with this CSP.
+- If workers fail to load, TypeScript/JSON/CSS/HTML language features may fall
+  back or log errors; check `dist/workers/*.js` exist and appear in the webview
+  devtools Network tab.
 
 ## Coding guidelines and invariants
 
-- **Keep pure logic pure.** `src/shared`, `src/core`, and `src/storage` must not import `vscode` or touch the DOM. Add new testable logic there, not in `src/host` or `src/webview`.
-- **Never silently drop orphaned annotations.** Anchoring, validation repair, cleanup, and UI code must preserve orphaned annotations; only explicit user actions (delete, clear all, remove data for missing files) remove them.
-- **Protocol changes require both sides.** Add the message to the host→webview or webview→host unions in `src/shared/protocol.ts`, extend `parseWebviewMessage()` and its length/shape bounds for inbound messages, and handle it in `CanvasSession` / `DescriptApp`. The host validates every annotation payload with `validateAnnotationPayload()`.
-- **Storage invariants:** reading creates nothing; saving zero annotations prunes storage; corrupt/invalid JSON is backed up to `.corrupt-*` and never silently overwritten; writes are atomic; asset cleanup refuses to run when any annotation file is corrupt or unexpected; asset paths stay directly under `assets/`.
-- **Rebuild after webview/CSS changes.** `src/host/html.ts` loads `dist/webview.js` and `dist/webview.css`. `npm run watch` handles this; a one-off `npm run compile` is needed otherwise.
-- **No runtime dependencies.** Everything is bundled by esbuild into `dist/`; the packaged extension has no `dependencies` to install.
-- **No extra state in source files.** Annotations never modify source files; keep all new metadata in `.descript/` with schema versioning (`SCHEMA_VERSION` in `src/shared/model.ts`) when changing the format.
+- **Keep pure logic pure.** `src/core`, `src/models`, `src/shared`, and
+  `src/storage` must not import `vscode` or touch the DOM. Put testable logic
+  there, not in `src/editors` or `src/webview` (which have no unit tests).
+- **Never silently drop or reattach orphaned annotations.** Orphaned anchors keep
+  their original line text/context/fingerprint and stay in storage; only explicit
+  removal of annotation data removes them. Resolution must prefer marking orphaned
+  over attaching unrelated code.
+- **Protocol changes require both sides and the parser.** Add new message shapes
+  to the unions in `src/shared/protocol.ts`, extend `parseWebviewMessage()` and its
+  bounds for inbound webview messages, handle them in
+  `DescriptEditorProvider`/`src/webview/main.ts`, and add validation tests. The
+  host validates every annotation document again through
+  `validateAnnotationDocument()`.
+- **Storage invariants:** reading creates nothing; saving zero annotations removes
+  the per-file entry and prunes empty dirs; corrupt/invalid JSON is always moved
+  to `*.corrupt-*` before overwrite/removal, including corruption discovered
+  before a queued write (inspection is intentionally not cached); writes are
+  serialized per file and use temp+rename (with Windows remove-then-rename
+  fallback); paths never escape the workspace and path encoding stays collision
+  free.
+- **Real document is authoritative.** Never mutate source files for annotations.
+  Keep sync invariants: one in-flight edit with `baseVersion`; host ACK advances
+  the version; stale edits/resyncs rebase unacknowledged local input rather than
+  overwriting it; host echoes are suppressed by origin token/session id and
+  `applyingHost`; rebase merge rules stay covered by `textDiff.test.ts`.
+- **Geometry invariants:** store points in character cells/line heights relative
+  to the anchor line; render with `getTopForLineNumber`/layout/font metrics and
+  locate gestures with `getTargetAtClientPoint` (or vertical geometry fallback).
+  Do not bake screen pixel coordinates into stored annotations.
+- **CSP/worker bootstrap changes** must update `src/webview/html.ts`,
+  `src/webview/workers/*`, `esbuild.mjs`, and `test/html.test.ts`, then be
+  re-verified in a real Extension Development Host.
+- **Rebuild after webview/CSS/HTML changes.** `src/editors/DescriptEditorProvider.ts`
+  loads `dist/webview.js` and `dist/webview.css`; `npm run watch` handles this on
+  F5, otherwise run `npm run compile`.
+- **No runtime dependencies.** Everything is bundled into `dist/`, including all
+  five worker bundles. Keep new runtime code bundled rather than adding
+  `dependencies`.
+- **Storage schema versioning.** Bump `SCHEMA_VERSION` and handle old data
+  explicitly when changing the format; unknown/future versions are rejected and
+  backed up, not converted silently.
 
-### Adding a new shape tool
+### Adding an annotation kind or message
 
-1. Add the kind to `ShapeKind`, `SHAPE_KINDS`, `shapeLabel()` in `src/shared/model.ts` (and validation rules if it carries extra fields such as `points`).
-2. Add rendering and hit testing in `src/webview/overlay.ts`.
-3. Add drawing interaction/geometry in `src/webview/app.ts` (draft building, constraints) and the toolbar entry/icon in `src/webview/toolbar.ts` / `icons.ts`.
-4. Update `TOOL_SHORTCUTS` in `app.ts`, the help popover, and the README tool table.
-5. Add tests for validation and any anchoring implications.
+1. Extend the discriminated union, constructors/limits, and validation in
+   `src/models/Annotation.ts` and `src/shared/validation.ts`; update
+   `validateAnnotationDocument` schema rules if needed.
+2. Add pure geometry/rendering helpers in `src/core/geometry.ts` or a new pure
+   module and unit tests.
+3. Render in `src/webview/drawing/overlay.ts`; capture interaction in
+   `src/webview/drawing/` and send through a new validated protocol message handled
+   by `DescriptEditorProvider`.
+4. Keep autosave-after-create semantics and rollback on storage failure, and
+   preserve annotation storage invariants. Update or add tests.
 
 ### Adding a setting
 
-1. Add the property to `contributes.configuration` in `package.json` with type, default, and bounds.
-2. Read and clamp it in `src/host/util.ts` (`webviewConfigFor` or the relevant helper) and add it to `WebviewConfig` in `src/shared/protocol.ts`.
-3. Apply it in `DescriptApp.applyConfig()` / `CanvasEditor.setConfig()` or the host code that needs it, and document it in the README settings table.
+1. Add the property to `contributes.configuration` in `package.json` with type,
+   default, and bounds.
+2. Read and clamp/sanitize it in `src/editors/editorSettings.ts`.
+3. Add it to `EditorSettings` in `src/shared/protocol.ts`, apply it in
+   `src/webview/editor/monacoEditor.ts` (or `main.ts`/drawing), and handle live
+   `settingsChanged` updates.
+4. Document it in `README.md`; add tests if the sanitization is non-trivial.
 
 ## Packaging
 
-```bash
-npm run package                          # production bundles
-npx vsce package --no-dependencies       # creates descript-0.1.0.vsix
-```
-
-`.vscodeignore` excludes `src/`, `docs/`, `demo/`, `sample/`, `test/`, `scripts/`, `node_modules/`, config/build files, source maps, and the README screenshot so the VSIX contains only the runtime bundles, manifest essentials, icons, README, CHANGELOG, and LICENSE. Inspect the file list with:
+Use Node 20+ for `vsce`:
 
 ```bash
-npx vsce ls --no-dependencies
+npm run package                           # production dist/
+npx vsce package --no-dependencies        # creates descript-0.2.0.vsix
+npx vsce ls --no-dependencies             # inspect packaged file list
 ```
 
-See [`PUBLISHING.md`](PUBLISHING.md) for the release checklist.
+`--no-dependencies` is used because `package.json` has no runtime `dependencies`
+(everything is bundled). `.vscodeignore` excludes `src/`, `docs/`, `sample/`,
+`test/`, `node_modules/`, `.vscode/`, build configs, `AGENTS.md`, `README.ru.md`,
+`.test-out/`, `media/screenshot.png`, maps, logs, and `.vsix` files. The VSIX
+should contain only runtime `dist/` files (including all `dist/workers/*.js`),
+`package.json`, `README.md`, `CHANGELOG.md`, `LICENSE`, and package icons/media.
+
+Smoke-test the packaged VSIX in a fresh VS Code window (preferably with isolated
+`--user-data-dir`/`--extensions-dir`):
+
+```bash
+code --install-extension descript-0.2.0.vsix
+code --uninstall-extension descript-labs.descript
+```
+
+See [`PUBLISHING.md`](PUBLISHING.md) for the Marketplace release checklist.
 
 ## Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
-| Canvas opens blank or shows the boot screen forever | Rebuild the webview (`npm run compile` or ensure the watch task is running); check the `Descript` output channel and **Developer: Open Webview Developer Tools**. |
-| Canvas shows "Descript needs a workspace folder" | The file is outside a workspace folder, is untitled, or uses a non-`file` scheme (virtual workspace). Open a local folder and use a file inside it. |
-| Code typing in the canvas is blocked | A native editor for the same file is visible — the canvas is in **Companion** mode by design. Edit in the native editor, or close it to return to Canvas mode. |
-| Edits conflict / "document changed elsewhere" toast | Another editor changed the document while a canvas edit was in flight. The canvas resets to the authoritative text; reapply the edit. |
-| `vsce` crashes with `ReferenceError: File is not defined` or refuses to run | `@vscode/vsce` 3.x requires Node 20+. Switch to Node 20 LTS (or newer) and rerun packaging/publishing. Building and unit tests still work on Node 18. |
-| QA scripts fail to launch a browser | Install Edge, verify the hardcoded `executablePath` in the script matches your machine, and run `npm install --no-save playwright-core`. |
-| Demo page 404s or shows a blank page | Run `npm run compile` first (demo assets live in `demo/dist/`), then `npm run demo`. |
-| Port 4173 is in use | Stop the other process, or run `node demo/serve.mjs 4180` and set `DESCRIPT_DEMO_URL=http://127.0.0.1:4180/` for the QA scripts. |
-| Annotations missing after external git operation | Reopen the canvas or run **Descript: Refresh Annotations**. On load, anchors are re-validated against the current file; unrecoverable ones are shown as orphaned rather than deleted. |
+| Descript editor shows a blank/boot screen or "could not start" | Rebuild `dist/` (`npm run compile` or ensure watch task is running). Check the **Descript** output channel and webview devtools. Verify all five `dist/workers/*.js` files exist. |
+| Language worker errors / Monaco falls back to main thread | Confirm CSP in `src/webview/html.ts` still allows `'nonce-...' ${cspSource}` for scripts and `${cspSource} blob:` for workers, and that `MonacoEnvironment.getWorker` is intact. Re-test in a real Extension Development Host, not only a same-origin browser page. |
+| "Descript needs a workspace folder" page | The file is outside a workspace folder, untitled, or uses a non-`file` scheme. Open a local folder and a file inside it, or use **Reopen Editor With...** -> **Text Editor**. |
+| Supported file opens in normal VS Code editor | Use **Reopen Editor With...** -> **Descript Editor**, or check `workbench.editorAssociations` in settings. |
+| Drawing does nothing | Ensure drawing mode is on (**Draw** active / `aria-pressed="true"`). Use primary (left) mouse button. `Esc` or toggling off cancels an active gesture. Check that pointer events reach the SVG overlay. |
+| Typed characters lost during external edit/resync? | This is a correctness bug: local edits should be rebased by `rebaseText`. Reproduce with `test/textDiff.test.ts` and the `DocumentSync` flow; ensure `baseVersion`/resync handling was not bypassed. |
+| Stroke doesn't follow scrolling/edit | Stored points must stay in relative units; overlay listens to scroll/layout/configuration/model changes and renders from `getAnchorOrigin`. Check that annotation `anchor.line` is being reconciled and `annotationsUpdated` is sent. |
+| Stroke hidden and badge says orphaned | Intentional when the anchor line was deleted or substantially rewritten. Undo the edit or restore the line to recover; otherwise inspect JSON and manage manually. |
+| Annotation file not written | Ensure the workspace folder is writable and the file is inside it. Check the **Descript** output channel for storage errors; failures show an error notice and drop optimistic strokes. |
+| `vsce` crashes with `ReferenceError: File is not defined` | `@vscode/vsce` 3.x needs Node 20+. Switch to Node 20 LTS or newer for packaging/publishing; builds/tests work on Node 18. |
+| Extension Development Host does not open a window | Let any pending VS Code update finish/restart VS Code, or launch with a separate `--user-data-dir` and `--extensions-dir` as shown above. Do not modify your main VS Code installation. |
+| Sample was modified while testing | Restore tracked sample files with `git restore sample` or reset the JSON/source manually. |

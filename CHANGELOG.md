@@ -6,6 +6,74 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-16
+
+Architecture-first MVP rebuild focused on a real VS Code custom text editor and
+freehand drawing anchored to code lines. This is a breaking replacement of the
+v0.1.0 canvas implementation; old `.descript/files/` data is not migrated.
+
+### Changed
+
+- Replaced the CodeMirror-based `descript.canvas` companion with the
+  **Descript Editor** custom text editor (`descript.editor`, priority `default`)
+  hosting a self-contained **Monaco Editor** (`monaco-editor` 0.58) and a separate
+  transparent SVG drawing overlay.
+- Real `vscode.TextDocument` synchronization in both directions via
+  `WorkspaceEdit`, external document events, versioned edit requests, ACKs,
+  resyncs, echo suppression, and a `rebaseText` merge so unacknowledged local
+  input survives external updates/resyncs.
+- Narrowed product scope to **freehand strokes** anchored to the line where the
+  pointer gesture starts. Points are stored relative to that line's text origin
+  (`x` in character cells, `y` in line heights), and rendering recomputes pixels
+  from Monaco line geometry/font metrics for scrolling, resizing, font changes,
+  and edits above the anchor.
+- New single-line anchor schema with line/column, normalized line text, FNV-1a
+  fingerprint, two lines of context before/after, original line, orphan state and
+  reason, and confidence. Edits above shift anchors deterministically; moved or
+  moderately rewritten lines are re-matched by line/context similarity; deleted
+  or substantially changed anchors become `orphaned` while preserving original
+  anchor metadata for recovery.
+- New storage layout: `.descript/annotations/<encoded workspace-relative path>.json`
+  with schema version 1. Collision-safe per-segment path encoding (including
+  Windows reserved names), atomic temp+rename writes serialized per file,
+  autosave after every stroke, zero-annotation pruning, and corrupt/invalid JSON
+  backups on both load and write-time inspection (never cached).
+- New webview shell with minimal toolbar (brand, orphan badge, status, Draw
+  button), strict CSP with nonce/`cspSource`/`blob:` workers, isolated Monaco
+  worker bundles (`editor`, `ts`, `json`, `css`, `html`), and a `getWorker` loader
+  with a same-origin blob `importScripts` fallback for cross-origin VS Code
+  webview resources.
+- VS Code theme integration via CSS variables for light, dark, high-contrast, and
+  high-contrast-light themes; live inheritance of `editor.*` font/wrap/minimap/
+  scroll settings.
+- Commands/keybindings: `descript.toggleDrawingMode` (`Ctrl+Alt+D` /
+  `Cmd+Alt+D`) and `descript.save` (`Ctrl+S` / `Cmd+S`), active when
+  `activeCustomEditorId == 'descript.editor'`.
+- Settings narrowed to `descript.defaultStrokeColor` and
+  `descript.defaultStrokeWidth`.
+
+### Removed
+
+- Old annotation tools (lines, arrows, rectangles, ellipses, text, sticky notes,
+  eraser, images/screenshots), selection/move/resize, style panel, annotation
+  undo/redo history, and toolbar menus.
+- Companion read-only mode beside the native editor and native-editor scroll
+  sync; Descript is now its own custom editor.
+- Activity-bar **Annotations** explorer, status bar integration, file/folder
+  rename tracking, manifest, content-addressed assets, asset cleanup, and
+  re-anchoring UI.
+- Browser demo and Playwright QA scripts in `demo/`.
+
+### Validation
+
+- 61 passing tests (60 unit cases covering anchoring, geometry, language mapping,
+  text diff/rebase, storage, validation, HTML/CSP/worker bootstrap, plus the empty
+  helpers file).
+- `npm run compile`, `npm run check-types`, and production `npm run package`.
+- Real VS Code Extension Development Host smoke check: default custom editor
+  opening, Monaco rendering and worker startup through the CSP-safe blob shim,
+  drawing and autosave, local edit dirty/save, and external disk edit sync.
+
 ## [0.1.0] — 2026-12-15
 
 First release. **Visualize your code.**
@@ -28,5 +96,6 @@ First release. **Visualize your code.**
 - Validation and safety: runtime message parser and payload validators at the host boundary, path-encoding and confinement rules, nonce-based webview CSP, and defensive re-validation of stored data.
 - Browser demo harness with mock transport, seeded sample workspace, 37 unit tests, and Playwright-based demo QA scripts.
 
-[Unreleased]: https://github.com/whyflue/descript/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/whyflue/descript/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/whyflue/descript/releases/tag/v0.2.0
 [0.1.0]: https://github.com/whyflue/descript/releases/tag/v0.1.0

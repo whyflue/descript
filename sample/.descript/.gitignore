@@ -1,2 +1,5 @@
-# Descript stores annotation JSON and image assets here.
-# Keep them in version control so annotations travel with the code.
+# Descript stores per-file freehand annotation JSON under annotations/.
+# Commit .descript/ with your code so annotations travel with the source.
+# Temporary and corrupt-file backup files are local-only.
+*.tmp
+*.corrupt-*

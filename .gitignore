@@ -1,7 +1,5 @@
 node_modules/
 dist/
-demo/dist/
-demo/qa/
 .test-out/
 .ts-out/
 *.vsix

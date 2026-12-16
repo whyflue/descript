@@ -1,8 +1,8 @@
 {
   "name": "descript",
   "displayName": "Descript",
-  "description": "Visualize your code. Draw, annotate, and attach screenshots directly over source code with annotations that stay anchored as you scroll and edit.",
-  "version": "0.1.0",
+  "description": "Annotate source code with freehand strokes anchored to the lines you draw on. Built on a VS Code custom text editor with its own Monaco instance and SVG overlay.",
+  "version": "0.2.0",
   "publisher": "descript-labs",
   "license": "MIT",
   "repository": {
@@ -28,13 +28,11 @@
   "keywords": [
     "annotations",
     "drawing",
+    "freehand",
     "canvas",
-    "diagram",
-    "whiteboard",
-    "notes",
-    "screenshots",
     "visualization",
-    "code review"
+    "code review",
+    "monaco"
   ],
   "extensionKind": [
     "workspace"
@@ -45,264 +43,147 @@
     },
     "virtualWorkspaces": {
       "supported": false,
-      "description": "Descript stores annotation files and images in the workspace, which requires a file system."
+      "description": "Descript stores annotations in a .descript/ folder inside a local workspace."
     }
   },
   "main": "./dist/extension.js",
   "activationEvents": [
-    "onStartupFinished",
-    "onCustomEditor:descript.canvas"
+    "onCustomEditor:descript.editor"
   ],
   "contributes": {
     "customEditors": [
       {
-        "viewType": "descript.canvas",
-        "displayName": "Descript Canvas",
+        "viewType": "descript.editor",
+        "displayName": "Descript Editor",
         "selector": [
-          {
-            "filenamePattern": "*"
-          }
+          { "filenamePattern": "*.ts" },
+          { "filenamePattern": "*.tsx" },
+          { "filenamePattern": "*.mts" },
+          { "filenamePattern": "*.cts" },
+          { "filenamePattern": "*.js" },
+          { "filenamePattern": "*.jsx" },
+          { "filenamePattern": "*.mjs" },
+          { "filenamePattern": "*.cjs" },
+          { "filenamePattern": "*.json" },
+          { "filenamePattern": "*.jsonc" },
+          { "filenamePattern": "*.json5" },
+          { "filenamePattern": "*.css" },
+          { "filenamePattern": "*.scss" },
+          { "filenamePattern": "*.less" },
+          { "filenamePattern": "*.html" },
+          { "filenamePattern": "*.htm" },
+          { "filenamePattern": "*.vue" },
+          { "filenamePattern": "*.svelte" },
+          { "filenamePattern": "*.astro" },
+          { "filenamePattern": "*.md" },
+          { "filenamePattern": "*.markdown" },
+          { "filenamePattern": "*.mdx" },
+          { "filenamePattern": "*.py" },
+          { "filenamePattern": "*.java" },
+          { "filenamePattern": "*.kt" },
+          { "filenamePattern": "*.kts" },
+          { "filenamePattern": "*.scala" },
+          { "filenamePattern": "*.c" },
+          { "filenamePattern": "*.h" },
+          { "filenamePattern": "*.cc" },
+          { "filenamePattern": "*.cpp" },
+          { "filenamePattern": "*.cxx" },
+          { "filenamePattern": "*.hpp" },
+          { "filenamePattern": "*.hh" },
+          { "filenamePattern": "*.cs" },
+          { "filenamePattern": "*.fs" },
+          { "filenamePattern": "*.go" },
+          { "filenamePattern": "*.rs" },
+          { "filenamePattern": "*.swift" },
+          { "filenamePattern": "*.rb" },
+          { "filenamePattern": "*.php" },
+          { "filenamePattern": "*.pl" },
+          { "filenamePattern": "*.lua" },
+          { "filenamePattern": "*.r" },
+          { "filenamePattern": "*.sql" },
+          { "filenamePattern": "*.graphql" },
+          { "filenamePattern": "*.gql" },
+          { "filenamePattern": "*.xml" },
+          { "filenamePattern": "*.yaml" },
+          { "filenamePattern": "*.yml" },
+          { "filenamePattern": "*.toml" },
+          { "filenamePattern": "*.ini" },
+          { "filenamePattern": "*.cfg" },
+          { "filenamePattern": "*.conf" },
+          { "filenamePattern": "*.properties" },
+          { "filenamePattern": "*.env" },
+          { "filenamePattern": "*.sh" },
+          { "filenamePattern": "*.bash" },
+          { "filenamePattern": "*.zsh" },
+          { "filenamePattern": "*.fish" },
+          { "filenamePattern": "*.ps1" },
+          { "filenamePattern": "*.bat" },
+          { "filenamePattern": "*.cmd" },
+          { "filenamePattern": "*.proto" },
+          { "filenamePattern": "*.txt" },
+          { "filenamePattern": "Dockerfile" },
+          { "filenamePattern": "Makefile" }
         ],
-        "priority": "option"
+        "priority": "default"
       }
     ],
     "commands": [
       {
-        "command": "descript.openCanvas",
-        "title": "Open Visual Canvas",
+        "command": "descript.toggleDrawingMode",
+        "title": "Toggle Drawing Mode",
         "category": "Descript",
         "icon": "$(paintcan)"
       },
       {
-        "command": "descript.openCanvasBeside",
-        "title": "Open Visual Canvas Beside",
-        "category": "Descript",
-        "icon": "$(split-horizontal)"
-      },
-      {
-        "command": "descript.openNativeEditor",
-        "title": "Open Source Editor",
+        "command": "descript.save",
+        "title": "Save File",
         "category": "Descript"
-      },
+      }
+    ],
+    "keybindings": [
       {
         "command": "descript.toggleDrawingMode",
-        "title": "Toggle Drawing Mode",
-        "category": "Descript"
+        "key": "ctrl+alt+d",
+        "mac": "cmd+alt+d",
+        "when": "activeCustomEditorId == 'descript.editor'"
       },
       {
-        "command": "descript.toggleAnnotationLayer",
-        "title": "Toggle Annotation Layer",
-        "category": "Descript"
-      },
-      {
-        "command": "descript.undoAnnotation",
-        "title": "Undo Annotation Change",
-        "category": "Descript"
-      },
-      {
-        "command": "descript.redoAnnotation",
-        "title": "Redo Annotation Change",
-        "category": "Descript"
-      },
-      {
-        "command": "descript.addImage",
-        "title": "Add Image or Screenshot",
-        "category": "Descript",
-        "icon": "$(file-media)"
-      },
-      {
-        "command": "descript.reanchorSelection",
-        "title": "Re-anchor Selected Annotation to Cursor",
-        "category": "Descript"
-      },
-      {
-        "command": "descript.cleanupAssets",
-        "title": "Clean Up Unused Assets",
-        "category": "Descript"
-      },
-      {
-        "command": "descript.cleanupMissingFiles",
-        "title": "Remove Data for Missing Source Files",
-        "category": "Descript"
-      },
-      {
-        "command": "descript.refreshExplorer",
-        "title": "Refresh Annotations",
-        "category": "Descript",
-        "icon": "$(refresh)"
-      },
-      {
-        "command": "descript.showOutput",
-        "title": "Show Output Log",
-        "category": "Descript"
+        "command": "descript.save",
+        "key": "ctrl+s",
+        "mac": "cmd+s",
+        "when": "activeCustomEditorId == 'descript.editor'"
       }
     ],
     "menus": {
-      "editor/title": [
-        {
-          "command": "descript.openCanvasBeside",
-          "when": "resourceScheme == file && editorLangId =~ /^(typescript|typescriptreact|javascript|javascriptreact|json|jsonc|css|scss|less|html|markdown|python|java|c|cpp|rust|go|php|sql|xml|yaml|toml|shellscript|ruby|csharp|vue|svelte|plaintext)$/",
-          "group": "navigation@90"
-        }
-      ],
-      "explorer/context": [
-        {
-          "command": "descript.openCanvas",
-          "when": "resourceScheme == file",
-          "group": "navigation@90"
-        }
-      ],
       "commandPalette": [
         {
-          "command": "descript.openCanvas",
-          "when": "editorTextFocus || resourceScheme == file"
-        },
-        {
-          "command": "descript.openCanvasBeside",
-          "when": "editorTextFocus || resourceScheme == file"
-        },
-        {
-          "command": "descript.openNativeEditor",
-          "when": "activeCustomEditorId == descript.canvas"
-        },
-        {
           "command": "descript.toggleDrawingMode",
-          "when": "activeCustomEditorId == descript.canvas"
+          "when": "activeCustomEditorId == 'descript.editor'"
         },
         {
-          "command": "descript.toggleAnnotationLayer",
-          "when": "activeCustomEditorId == descript.canvas"
-        },
-        {
-          "command": "descript.undoAnnotation",
-          "when": "activeCustomEditorId == descript.canvas"
-        },
-        {
-          "command": "descript.redoAnnotation",
-          "when": "activeCustomEditorId == descript.canvas"
-        },
-        {
-          "command": "descript.addImage",
-          "when": "activeCustomEditorId == descript.canvas"
-        },
-        {
-          "command": "descript.reanchorSelection",
-          "when": "activeCustomEditorId == descript.canvas"
-        }
-      ],
-      "view/title": [
-        {
-          "command": "descript.refreshExplorer",
-          "when": "view == descript.annotations",
-          "group": "navigation"
-        }
-      ],
-      "view/item/context": [
-        {
-          "command": "descript.openCanvas",
-          "when": "view == descript.annotations && viewItem == descript.file",
-          "group": "inline"
+          "command": "descript.save",
+          "when": "activeCustomEditorId == 'descript.editor'"
         }
       ]
     },
-    "keybindings": [
-      {
-        "command": "descript.openCanvasBeside",
-        "key": "ctrl+alt+d",
-        "mac": "cmd+alt+d",
-        "when": "editorTextFocus"
-      },
-      {
-        "command": "descript.toggleDrawingMode",
-        "key": "ctrl+alt+d",
-        "mac": "cmd+alt+d",
-        "when": "activeCustomEditorId == descript.canvas"
-      }
-    ],
     "configuration": {
       "title": "Descript",
       "properties": {
-        "descript.storageDirectory": {
+        "descript.defaultStrokeColor": {
           "type": "string",
-          "default": ".descript",
-          "description": "Workspace-relative directory used to store annotation data and assets."
-        },
-        "descript.defaultColor": {
-          "type": "string",
-          "default": "#3B82F6",
+          "default": "#F97316",
           "pattern": "^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
-          "description": "Default stroke color for new annotations."
+          "description": "Default color for new freehand strokes."
         },
         "descript.defaultStrokeWidth": {
           "type": "number",
-          "default": 2,
+          "default": 3,
           "minimum": 0.5,
-          "maximum": 24,
-          "description": "Default stroke width for new annotations."
-        },
-        "descript.maxAssetSizeMB": {
-          "type": "number",
-          "default": 15,
-          "minimum": 1,
-          "maximum": 100,
-          "description": "Maximum size of a single image asset in megabytes."
-        },
-        "descript.autoSaveDelay": {
-          "type": "number",
-          "default": 350,
-          "minimum": 50,
-          "maximum": 5000,
-          "description": "Delay in milliseconds before annotation changes are written to disk."
-        },
-        "descript.showAnchorIndicators": {
-          "type": "boolean",
-          "default": true,
-          "description": "Show a subtle marker on code lines that have annotations."
-        },
-        "descript.syncNativeEditorScroll": {
-          "type": "boolean",
-          "default": true,
-          "description": "When the Descript Canvas is visible beside a native text editor, follow the native editor's scroll position."
-        },
-        "descript.wordWrap": {
-          "type": "boolean",
-          "default": false,
-          "description": "Wrap long lines in the Descript Canvas. Anchor positions remain correct but wrapped lines take more vertical space."
-        },
-        "descript.annotationFontScale": {
-          "type": "number",
-          "default": 1,
-          "minimum": 0.5,
-          "maximum": 2,
-          "description": "Scale factor for annotation text and stroke sizes relative to the editor line height."
+          "maximum": 32,
+          "description": "Default width in pixels for new freehand strokes."
         }
       }
-    },
-    "viewsContainers": {
-      "activitybar": [
-        {
-          "id": "descript",
-          "title": "Descript",
-          "icon": "media/descript-activity.svg"
-        }
-      ]
-    },
-    "views": {
-      "descript": [
-        {
-          "id": "descript.annotations",
-          "name": "Annotations",
-          "icon": "media/descript-activity.svg",
-          "contextualTitle": "Descript Annotations"
-        }
-      ]
-    },
-    "viewsWelcome": [
-      {
-        "view": "descript.annotations",
-        "contents": "No annotations yet.\n\nOpen a source file and run **Descript: Open Visual Canvas Beside** to start drawing over your code.\n[Open Visual Canvas](command:descript.openCanvasBeside)"
-      }
-    ]
+    }
   },
   "scripts": {
     "vscode:prepublish": "npm run package",
@@ -311,36 +192,16 @@
     "package": "npm run check-types && node esbuild.mjs --production",
     "check-types": "tsc --noEmit",
     "test": "npm run test:compile && node --test .test-out",
-    "test:compile": "tsc -p tsconfig.test.json",
-    "demo": "node demo/serve.mjs",
+    "test:compile": "node -e \"require('fs').rmSync('.test-out',{recursive:true,force:true})\" && tsc -p tsconfig.test.json",
     "vsce:package": "npm run package && vsce package --no-dependencies",
     "vsce:publish": "npm run package && vsce publish --no-dependencies"
   },
   "devDependencies": {
-    "@codemirror/commands": "^6.8.1",
-    "@codemirror/lang-cpp": "^6.0.3",
-    "@codemirror/lang-css": "^6.3.1",
-    "@codemirror/lang-go": "^6.0.1",
-    "@codemirror/lang-html": "^6.4.9",
-    "@codemirror/lang-java": "^6.0.2",
-    "@codemirror/lang-javascript": "^6.2.4",
-    "@codemirror/lang-json": "^6.0.2",
-    "@codemirror/lang-markdown": "^6.3.3",
-    "@codemirror/lang-php": "^6.0.2",
-    "@codemirror/lang-python": "^6.2.1",
-    "@codemirror/lang-rust": "^6.0.2",
-    "@codemirror/lang-sql": "^6.9.1",
-    "@codemirror/lang-xml": "^6.1.0",
-    "@codemirror/language": "^6.11.0",
-    "@codemirror/legacy-modes": "^6.5.1",
-    "@codemirror/state": "^6.5.2",
-    "@codemirror/view": "^6.38.1",
-    "@lezer/highlight": "^1.2.1",
     "@types/node": "^20.17.0",
     "@types/vscode": "^1.90.0",
     "@vscode/vsce": "^3.6.0",
-    "codemirror": "^6.0.2",
     "esbuild": "^0.28.2",
+    "monaco-editor": "^0.58.0",
     "typescript": "^5.9.3"
   }
 }

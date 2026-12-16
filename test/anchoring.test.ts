@@ -1,271 +1,330 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
-import { makeAnnotation, type EditResult } from './helpers';
+import { test } from 'node:test';
 import {
-  buildResolutionContext,
-  captureAnchor,
   captureLineAnchor,
-  mapAnchorsThroughChanges,
-  reanchorToLines,
-  resolveDirtyAnchors,
-  similarity,
+  fingerprintLine,
+  normalizeLine,
+  reconcileAfterChanges,
+  resolveAnnotations,
   splitLines,
-  validateAnchors,
-  type LineChange,
+  type TextChange,
 } from '../src/core/anchoring';
+import type { Annotation } from '../src/models/Annotation';
+import { makeAnnotation } from './helpers';
 
-function editAndResolve(
-  annotations: ReturnType<typeof makeAnnotation>[],
-  oldLines: string[],
-  newLines: string[],
-  changes: LineChange[],
-): EditResult {
-  const mapped = mapAnchorsThroughChanges(annotations, changes, newLines.length);
-  const resolved = resolveDirtyAnchors(mapped.annotations, mapped.dirtyIds, newLines, mapped.previousLines);
-  return { ...resolved, mapped };
+function replaceLineChange(lines: string[], lineIndex: number, newText: string): TextChange {
+  const oldText = lines[lineIndex] ?? '';
+  return {
+    range: {
+      start: { line: lineIndex, character: 0 },
+      end: { line: lineIndex, character: oldText.length },
+    },
+    text: newText,
+  };
 }
 
-test('captureLineAnchor stores normalized fingerprints and context', () => {
-  const lines = splitLines(['a', 'function   foo() {', '  return 1;', '}', 'b']);
-  const anchor = captureLineAnchor(lines, 2, 2);
+test('captureLineAnchor records normalized text, fingerprint, context and resolved position', () => {
+  const lines = ['const x = 1;', '  return   x;  ', ''];
+  const anchor = captureLineAnchor(lines, 2, 4);
   assert.equal(anchor.line, 2);
-  assert.equal(anchor.endLine, 2);
-  assert.equal(anchor.lineText, 'function foo() {');
-  assert.deepEqual(anchor.contextBefore, ['a']);
-  assert.deepEqual(anchor.contextAfter, ['return 1;', '}']);
-  assert.equal(anchor.blockText, 'function foo() {');
-  assert.equal(anchor.fullLine, true);
+  assert.equal(anchor.originalLine, 2);
+  assert.equal(anchor.column, 4);
+  assert.equal(anchor.lineText, 'return x;');
+  assert.equal(anchor.fingerprint, fingerprintLine('return x;'));
+  assert.deepEqual(anchor.contextBefore, ['const x = 1;']);
+  assert.deepEqual(anchor.contextAfter, ['']);
   assert.equal(anchor.orphaned, false);
+  assert.equal(anchor.orphanReason, undefined);
+  assert.equal(anchor.confidence, 1);
+
+  assert.equal(normalizeLine('  a\t b  '), 'a b');
+  assert.equal(fingerprintLine('  a   b '), fingerprintLine('a b'));
+
+  const clamped = captureLineAnchor(lines, 999, 9999);
+  assert.equal(clamped.line, 3);
+  assert.equal(clamped.column, 0);
 });
 
-test('inserting lines above shifts the anchor immediately without dirtying it', () => {
-  const before = splitLines(['l1', 'l2', 'function target() {', '  return 42;', '}']);
-  const lines = [...before];
-  const annotation = makeAnnotation('a', captureLineAnchor(lines, 3, 3));
-  const after = ['inserted 1', 'inserted 2', ...before];
-  const result = editAndResolve([annotation], before, after, [{ startLine: 1, endLine: 1, lineDelta: 2 }]);
-  assert.equal(result.mapped.dirtyIds.length, 0);
-  assert.equal(result.annotations[0]?.anchor.line, 5);
-  assert.equal(result.annotations[0]?.anchor.endLine, 5);
+test('inserting lines above shifts an anchor deterministically and deleting them shifts it back', () => {
+  const base = [
+    '// header',
+    'import a from "a";',
+    'import b from "b";',
+    '',
+    'const target = compute();',
+    'const tail = 1;',
+    '',
+  ];
+  const annotation = makeAnnotation(base.join('\n'), 5, { id: 'a1' });
+  const insertChange: TextChange = {
+    range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+    text: '// one\n// two\n',
+  };
+  const insertedLines = ['// one', '// two', ...base];
+  const afterInsert = reconcileAfterChanges([annotation], [insertChange], insertedLines);
+  assert.deepEqual(afterInsert.changedIds, ['a1']);
+  assert.equal(afterInsert.annotations[0]?.anchor.line, 7);
+  assert.equal(afterInsert.annotations[0]?.anchor.originalLine, 5);
+  assert.equal(afterInsert.annotations[0]?.anchor.orphaned, false);
+  assert.equal(afterInsert.annotations[0]?.anchor.confidence, 1);
+  assert.equal(afterInsert.annotations[0]?.anchor.lineText, 'const target = compute();');
+
+  const deleteChange: TextChange = {
+    range: { start: { line: 1, character: 0 }, end: { line: 3, character: 0 } },
+    text: '',
+  };
+  const back = reconcileAfterChanges(afterInsert.annotations, [deleteChange], base);
+  assert.equal(back.annotations[0]?.anchor.line, 5);
+  assert.equal(back.annotations[0]?.anchor.originalLine, 5);
+  assert.equal(back.annotations[0]?.anchor.orphaned, false);
+});
+
+test('edits below the anchor do not move it', () => {
+  const lines = ['const a = 1;', 'const target = compute();', 'const tail = 1;', ''];
+  const annotation = makeAnnotation(lines.join('\n'), 2, { id: 'a1' });
+  const nextLines = [...lines];
+  nextLines[2] = 'const tail = 2;';
+  const result = reconcileAfterChanges(
+    [annotation],
+    [replaceLineChange(lines, 2, 'const tail = 2;')],
+    nextLines,
+  );
+  assert.equal(result.annotations[0]?.anchor.line, 2);
+  assert.equal(result.annotations[0]?.anchor.orphaned, false);
+  assert.equal(result.annotations[0]?.anchor.lineText, 'const target = compute();');
+});
+
+test('a small edit on the anchor line keeps the annotation and refreshes its fingerprint', () => {
+  const lines = ['function demo() {', '  const total = computeSubtotal(cart);', '  return total;', '}'];
+  const annotation = makeAnnotation(lines.join('\n'), 2, { id: 'a1' });
+  const oldFingerprint = annotation.anchor.fingerprint;
+  const newLine = '  const total = computeSubtotal(cart, tax);';
+  const nextLines = [...lines];
+  nextLines[1] = newLine;
+  const result = reconcileAfterChanges([annotation], [replaceLineChange(lines, 1, newLine)], nextLines);
+  const anchor = result.annotations[0]?.anchor;
+  assert.equal(result.annotations[0]?.id, 'a1');
+  assert.equal(anchor?.line, 2);
+  assert.equal(anchor?.orphaned, false);
+  assert.equal(anchor?.lineText, 'const total = computeSubtotal(cart, tax);');
+  assert.notEqual(anchor?.fingerprint, oldFingerprint);
+  assert.equal(anchor?.fingerprint, fingerprintLine(anchor?.lineText ?? ''));
+  assert.equal(anchor?.originalLine, 2);
+  assert.ok((anchor?.confidence ?? 0) >= 0.66);
+  assert.deepEqual(result.changedIds, ['a1']);
+});
+
+test('substantially rewriting the anchored line marks it orphaned and preserves the original anchor data', () => {
+  const lines = ['function demo() {', '  const total = computeSubtotal(cart);', '  return total;', '}'];
+  const annotation = makeAnnotation(lines.join('\n'), 2, { id: 'a1' });
+  const newLine = '  if (ready) { launchMissiles(); }';
+  const nextLines = [...lines];
+  nextLines[1] = newLine;
+  const result = reconcileAfterChanges([annotation], [replaceLineChange(lines, 1, newLine)], nextLines);
+  const anchor = result.annotations[0]?.anchor;
+  assert.equal(result.annotations[0]?.id, 'a1');
+  assert.equal(anchor?.orphaned, true);
+  assert.equal(anchor?.orphanReason, 'changed');
+  assert.equal(anchor?.line, 2);
+  assert.equal(anchor?.lineText, annotation.anchor.lineText);
+  assert.equal(anchor?.fingerprint, annotation.anchor.fingerprint);
+  assert.deepEqual(anchor?.contextBefore, annotation.anchor.contextBefore);
+  assert.deepEqual(anchor?.contextAfter, annotation.anchor.contextAfter);
+  assert.ok((anchor?.confidence ?? 1) < 0.62);
+  assert.deepEqual(result.orphanedIds, ['a1']);
+});
+
+test('deleting the anchored line marks the annotation orphaned instead of attaching elsewhere', () => {
+  const lines = ['alpha();', 'targetLine();', 'omega();'];
+  const annotation = makeAnnotation(lines.join('\n'), 2, { id: 'a1' });
+  const change: TextChange = {
+    range: { start: { line: 1, character: 0 }, end: { line: 2, character: 0 } },
+    text: '',
+  };
+  const nextLines = ['alpha();', 'omega();'];
+  const result = reconcileAfterChanges([annotation], [change], nextLines);
+  const anchor = result.annotations[0]?.anchor;
+  assert.equal(result.annotations[0]?.id, 'a1');
+  assert.equal(anchor?.orphaned, true);
+  assert.equal(anchor?.orphanReason, 'deleted');
+  assert.equal(anchor?.fingerprint, annotation.anchor.fingerprint);
+  assert.equal(anchor?.lineText, 'targetLine();');
+  assert.equal(result.annotations.length, 1);
+});
+
+test('duplicate lines are disambiguated by surrounding context', () => {
+  const lines = [
+    'function first() {',
+    '  setup();',
+    '  return 1;',
+    '}',
+    'function second() {',
+    '  setup();',
+    '  return 2;',
+    '}',
+  ];
+  const annotation = makeAnnotation(lines.join('\n'), 2, { id: 'dup' });
+  // Force a misleading hint pointing at the second `setup();` line.
+  const result = resolveAnnotations([annotation], lines, new Map([['dup', 7]]));
+  assert.equal(result.annotations[0]?.anchor.line, 2);
   assert.equal(result.annotations[0]?.anchor.orphaned, false);
 });
 
-test('deleting lines above shifts the anchor up', () => {
-  const before = splitLines(['l1', 'l2', 'l3', 'function target() {', '}', 'l6']);
-  const annotation = makeAnnotation('a', captureLineAnchor(before, 4, 4));
-  const after = ['l1', 'l2', 'l3', 'function target() {', '}', 'l6'];
-  const result = editAndResolve([annotation], before, after, [{ startLine: 2, endLine: 3, lineDelta: -2 }]);
-  assert.equal(result.annotations[0]?.anchor.line, 2);
-  assert.equal(result.annotations[0]?.anchor.endLine, 2);
+test('a fuzzy line match finds a moved anchor far from its stored line', () => {
+  const original = [
+    'function movedTarget() {',
+    '  const special = uniqueOperation(alpha, beta);',
+    '  return special;',
+    '}',
+  ];
+  const annotation = makeAnnotation(original.join('\n'), 2, { id: 'moved' });
+  const filler = Array.from({ length: 120 }, (_, index) => `const filler${index} = ${index};`);
+  const current = [...filler, ...original];
+  const result = reconcileAfterChanges([annotation], [], current);
+  const anchor = result.annotations[0]?.anchor;
+  assert.equal(anchor?.line, 122);
+  assert.equal(anchor?.orphaned, false);
+  assert.equal(anchor?.originalLine, 2);
+  assert.ok((anchor?.confidence ?? 0) >= 0.62);
 });
 
-test('renaming a function keeps the annotation attached through fuzzy matching', () => {
-  const before = splitLines(['class Db {', '  connect() {', '    return pool.acquire();', '  }', '}']);
-  const annotation = makeAnnotation('a', captureLineAnchor(before, 3, 3));
-  const after = [...before];
-  after[2] = '    return pool.acquireConnection();';
-  const result = editAndResolve([annotation], before, after, [{ startLine: 3, endLine: 3, lineDelta: 0 }]);
+test('changing text above without changing line count keeps the anchor on its line', () => {
+  const lines = ['const header = 1;', 'function demo() {', '  const target = compute();', '}'];
+  const annotation = makeAnnotation(lines.join('\n'), 3, { id: 'a1' });
+  const nextLines = [...lines];
+  nextLines[0] = 'const header = 999;';
+  const result = reconcileAfterChanges([annotation], [replaceLineChange(lines, 0, nextLines[0] ?? '')], nextLines);
   assert.equal(result.annotations[0]?.anchor.line, 3);
   assert.equal(result.annotations[0]?.anchor.orphaned, false);
-  assert.equal(result.annotations[0]?.anchor.lineText, 'return pool.acquireConnection();');
 });
 
-test('inserting a line inside an annotated block updates the block fingerprint', () => {
-  const before = splitLines(['function a() {', '  one();', '  two();', '}', 'tail']);
-  const annotation = makeAnnotation('a', captureLineAnchor(before, 1, 4));
-  const after = ['function a() {', '  one();', '  oneAndAHalf();', '  two();', '}', 'tail'];
-  const result = editAndResolve([annotation], before, after, [{ startLine: 3, endLine: 3, lineDelta: 1 }]);
-  const anchor = result.annotations[0]?.anchor;
-  assert.equal(anchor?.line, 1);
-  assert.equal(anchor?.endLine, 5);
+test('an orphaned annotation recovers when the original line is restored by undo', () => {
+  const original = ['function keep() {', '  const total = computeSubtotal(cart);', '  return total;', '}'];
+  const annotation = makeAnnotation(original.join('\n'), 2, { id: 'recover' });
+  const brokenLine = '  const removed = true;';
+  const broken = [...original];
+  broken[1] = brokenLine;
+  const orphaned = reconcileAfterChanges([annotation], [replaceLineChange(original, 1, brokenLine)], broken);
+  assert.equal(orphaned.annotations[0]?.anchor.orphaned, true);
+
+  const restored = reconcileAfterChanges(
+    orphaned.annotations,
+    [replaceLineChange(broken, 1, original[1] ?? '')],
+    original,
+  );
+  const anchor = restored.annotations[0]?.anchor;
+  assert.equal(restored.annotations[0]?.id, 'recover');
   assert.equal(anchor?.orphaned, false);
-  assert.match(anchor?.blockText ?? '', /oneAndAHalf/);
-  assert.equal(result.mapped.dirtyIds.length, 1);
+  assert.equal(anchor?.orphanReason, undefined);
+  assert.equal(anchor?.line, 2);
+  assert.equal(anchor?.lineText, annotation.anchor.lineText);
+  assert.equal(anchor?.fingerprint, annotation.anchor.fingerprint);
+  assert.deepEqual(restored.recoveredIds, ['recover']);
 });
 
-test('a moved function is found at its new location', () => {
-  const block = ['export function getPool() {', '  const pool = createPool();', '  return pool;', '}'];
-  const before = splitLines(['// header', 'const x = 1;', ...block, 'const y = 2;', 'const z = 3;', '// footer']);
-  const annotation = makeAnnotation('a', captureLineAnchor(before, 3, 6));
-  const after = splitLines(['// header', 'const x = 1;', 'const y = 2;', 'const z = 3;', '// footer', '', ...block]);
-  const result = editAndResolve([annotation], before, after, [
-    { startLine: 3, endLine: 6, lineDelta: -4 },
-    { startLine: 9, endLine: 9, lineDelta: 4 },
-  ]);
-  assert.equal(result.annotations[0]?.anchor.line, 7);
-  assert.equal(result.annotations[0]?.anchor.endLine, 10);
+test('orphaned annotations are preserved across unrelated edits that shift their stored hint', () => {
+  const original = ['alpha();', 'targetLine();', 'omega();'];
+  const annotation = makeAnnotation(original.join('\n'), 2, { id: 'orphan' });
+  const deleted = reconcileAfterChanges(
+    [annotation],
+    [{ range: { start: { line: 1, character: 0 }, end: { line: 2, character: 0 } }, text: '' }],
+    ['alpha();', 'omega();'],
+  );
+  assert.equal(deleted.annotations[0]?.anchor.orphaned, true);
+  const withHeader = ['// header', 'alpha();', 'omega();'];
+  const shifted = reconcileAfterChanges(
+    deleted.annotations,
+    [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, text: '// header\n' }],
+    withHeader,
+  );
+  assert.equal(shifted.annotations.length, 1);
+  assert.equal(shifted.annotations[0]?.id, 'orphan');
+  assert.equal(shifted.annotations[0]?.anchor.orphaned, true);
+  assert.equal(shifted.annotations[0]?.anchor.fingerprint, annotation.anchor.fingerprint);
+  assert.equal(shifted.annotations[0]?.anchor.originalLine, 2);
+});
+
+test('an insertion at the start of the anchor line moves the anchor with the code', () => {
+  const lines = ['alpha', 'target', 'omega'];
+  const annotation = makeAnnotation(lines.join('\n'), 2, { id: 'enter' });
+  const change: TextChange = {
+    range: { start: { line: 1, character: 0 }, end: { line: 1, character: 0 } },
+    text: '\n',
+  };
+  const nextLines = ['alpha', '', 'target', 'omega'];
+  const result = reconcileAfterChanges([annotation], [change], nextLines);
+  assert.equal(result.annotations[0]?.anchor.line, 3);
   assert.equal(result.annotations[0]?.anchor.orphaned, false);
 });
 
-test('a moved and renamed function is found far away using context and tokens', () => {
-  const before = splitLines([
-    'import { Pool } from "pg";',
-    '// setup',
-    'async function loadUserProfile(userId, options) {',
-    '  const row = await db.query(userId, options);',
-    '  return row;',
-    '}',
-    '// middle 1',
-    '// middle 2',
-    '// middle 3',
-    '// middle 4',
-    '// middle 5',
+test('deleting all lines above an anchor whose range ends at its line start shifts it up', () => {
+  const base = ['// one', '// two', '// three', '// four', 'const target = compute();', '// tail'];
+  const annotation = makeAnnotation(base.join('\n'), 5, { id: 'boundary' });
+  const change: TextChange = {
+    range: { start: { line: 0, character: 0 }, end: { line: 4, character: 0 } },
+    text: '',
+  };
+  const nextLines = ['const target = compute();', '// tail'];
+  const result = reconcileAfterChanges([annotation], [change], nextLines);
+  assert.equal(result.annotations[0]?.anchor.line, 1);
+  assert.equal(result.annotations[0]?.anchor.orphaned, false);
+  assert.equal(result.annotations[0]?.anchor.originalLine, 5);
+});
+
+test('multiple content changes in one event combine their line shifts', () => {
+  const base = [
+    '// header',
+    '// remove me',
+    '// keep',
+    '// context before',
+    'const target = compute();',
+    '// tail',
     '// end',
-  ]);
-  const annotation = makeAnnotation('a', captureLineAnchor(before, 3, 6));
-  const after = splitLines([
-    'import { Pool } from "pg";',
-    '// setup',
-    '// middle 1',
-    '// middle 2',
-    '// middle 3',
-    '// middle 4',
-    '// middle 5',
-    '// end',
-    '// moved below',
-    'async function fetchUserProfile(userId, options) {',
-    '  const row = await db.query(userId, options);',
-    '  return row;',
-    '}',
-  ]);
-  // Rename on line 3 (deletion of old block) and reinsert at the end.
-  const result = editAndResolve([annotation], before, after, [
-    { startLine: 3, endLine: 6, lineDelta: -4 },
-    { startLine: 9, endLine: 9, lineDelta: 4 },
-  ]);
-  const anchor = result.annotations[0]?.anchor;
-  assert.equal(anchor?.line, 10);
-  assert.equal(anchor?.orphaned, false);
-  assert.ok((anchor?.confidence ?? 0) > 0.55);
-});
-
-test('deleting the anchored code marks the annotation orphaned instead of discarding it', () => {
-  const before = splitLines(['const keep = 1;', 'function doomed() {', '  return secret();', '}', 'const tail = 2;']);
-  const annotation = makeAnnotation('a', captureLineAnchor(before, 2, 4));
-  const after = splitLines(['const keep = 1;', 'const tail = 2;']);
-  const result = editAndResolve([annotation], before, after, [{ startLine: 2, endLine: 4, lineDelta: -3 }]);
-  assert.equal(result.annotations.length, 1);
-  const anchor = result.annotations[0]?.anchor;
-  assert.equal(anchor?.orphaned, true);
-  assert.equal(anchor?.orphanReason, 'unmatched');
-  // The original fingerprint is preserved so the annotation can recover.
-  assert.equal(anchor?.lineText, 'function doomed() {');
-  assert.match(anchor?.blockText ?? '', /secret/);
-});
-
-test('an orphaned annotation recovers when the deleted code is restored (undo)', () => {
-  const original = splitLines(['const keep = 1;', 'function doomed() {', '  return secret();', '}', 'const tail = 2;']);
-  const deleted = splitLines(['const keep = 1;', 'const tail = 2;']);
-  const annotation = makeAnnotation('a', captureLineAnchor(original, 2, 4));
-  const orphanResult = editAndResolve([annotation], original, deleted, [{ startLine: 2, endLine: 4, lineDelta: -3 }]);
-  const orphan = orphanResult.annotations[0];
-  assert.equal(orphan?.anchor.orphaned, true);
-
-  const restored = editAndResolve(
-    [orphan as NonNullable<typeof orphan>],
-    deleted,
-    original,
-    [{ startLine: 2, endLine: 2, lineDelta: 3 }],
-  );
-  const recovered = restored.annotations[0];
-  assert.equal(recovered?.anchor.orphaned, false);
-  assert.equal(recovered?.anchor.line, 2);
-  assert.equal(recovered?.anchor.endLine, 4);
-  assert.deepEqual(restored.recoveredIds, ['a']);
-});
-
-test('duplicate lines are disambiguated using surrounding context', () => {
-  const before = splitLines([
-    'function first() {',
-    '  return 1;',
-    '}',
-    '',
-    'function second() {',
-    '  return 1;',
-    '}',
-    '',
-    'function third() {',
-    '  return 1;',
-    '}',
-  ]);
-  const annotation = makeAnnotation('second', captureLineAnchor(before, 6, 6));
-  const after = ['// new line', ...before];
-  const result = editAndResolve([annotation], before, after, [{ startLine: 1, endLine: 1, lineDelta: 1 }]);
-  assert.equal(result.annotations[0]?.anchor.line, 7);
-  assert.equal(result.annotations[0]?.anchor.lineText, 'return 1;');
-  // Context should still point at "function second()" above it.
-  assert.deepEqual(result.annotations[0]?.anchor.contextBefore, ['', 'function second() {']);
-});
-
-test('blank line anchors resolve through context when lines shift', () => {
-  const before = splitLines(['function alpha() {', '  return 1;', '}', '', 'function beta() {', '  return 2;', '}']);
-  const annotation = makeAnnotation('blank', captureLineAnchor(before, 4, 4));
-  const after = ['// banner', '// more banner', ...before];
-  const result = editAndResolve([annotation], before, after, [{ startLine: 1, endLine: 1, lineDelta: 2 }]);
+  ];
+  const annotation = makeAnnotation(base.join('\n'), 5, { id: 'multi' });
+  const nextLines = ['// A', '// B', '// header', '// keep', '// context before', 'const target = compute();', '// tail', '// end'];
+  const changes: TextChange[] = [
+    { range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, text: '// A\n// B\n' },
+    { range: { start: { line: 1, character: 0 }, end: { line: 2, character: 0 } }, text: '' },
+  ];
+  const result = reconcileAfterChanges([annotation], changes, nextLines);
   assert.equal(result.annotations[0]?.anchor.line, 6);
   assert.equal(result.annotations[0]?.anchor.orphaned, false);
 });
 
-test('validateAnchors detects external drift and keeps matching anchors untouched', () => {
-  const oldLines = splitLines(['a', 'b', 'function hello() {', '  return "hi";', '}', 'c', 'd']);
-  const annotations = [
-    makeAnnotation('stable', captureLineAnchor(oldLines, 1, 1)),
-    makeAnnotation('moved', captureLineAnchor(oldLines, 3, 3)),
+test('blank-line anchors resolve through shifts and become orphaned when replaced', () => {
+  const lines = ['alpha', '', 'omega', 'beta'];
+  const annotation = makeAnnotation(lines.join('\n'), 2, { id: 'blank' });
+  assert.equal(annotation.anchor.lineText, '');
+
+  const inserted = ['', 'alpha', '', 'omega', 'beta'];
+  const shifted = reconcileAfterChanges(
+    [annotation],
+    [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, text: '\n' }],
+    inserted,
+  );
+  assert.equal(shifted.annotations[0]?.anchor.line, 3);
+  assert.equal(shifted.annotations[0]?.anchor.orphaned, false);
+
+  const filled = [...inserted];
+  filled[2] = 'changed();';
+  const orphaned = reconcileAfterChanges(
+    shifted.annotations,
+    [replaceLineChange(inserted, 2, 'changed();')],
+    filled,
+  );
+  assert.equal(orphaned.annotations[0]?.anchor.orphaned, true);
+});
+
+test('reconciliation never drops annotations', () => {
+  const lines = ['const a = 1;', 'const b = 2;'];
+  const annotations: Annotation[] = [
+    makeAnnotation(lines.join('\n'), 1, { id: 'one' }),
+    makeAnnotation(lines.join('\n'), 2, { id: 'two' }),
   ];
-  const newLines = ['a', 'new line', 'b', 'function hello() {', '  return "hi";', '}', 'c', 'd'];
-  const result = validateAnchors(annotations, newLines);
-  const stable = result.annotations.find((entry) => entry.id === 'stable');
-  const moved = result.annotations.find((entry) => entry.id === 'moved');
-  assert.equal(stable?.anchor.line, 1);
-  assert.equal(moved?.anchor.line, 4);
-  assert.equal(moved?.anchor.orphaned, false);
-});
-
-test('multi-line anchors keep covering full lines after a line grows', () => {
-  const before = splitLines(['function a() {', '  return 1;', '}']);
-  const annotation = makeAnnotation('a', captureLineAnchor(before, 1, 3));
-  const after = ['function a() {', '  return 1;', '}', '// appended'];
-  const result = editAndResolve([annotation], before, after, [{ startLine: 4, endLine: 4, lineDelta: 1 }]);
-  // Change is below the full-line block; the anchor should not move.
-  assert.equal(result.annotations[0]?.anchor.line, 1);
-  assert.equal(result.annotations[0]?.anchor.endLine, 3);
-});
-
-test('partial-line anchors preserve their columns when clamped', () => {
-  const before = splitLines(['const total = price * quantity;']);
-  const anchor = captureAnchor(before, 1, 6, 1, 11);
-  assert.equal(anchor.fullLine, false);
-  const annotation = makeAnnotation('token', anchor);
-  const after = ['const total = priceSum * quantity;'];
-  const result = editAndResolve([annotation], before, after, [{ startLine: 1, endLine: 1, lineDelta: 0 }]);
-  const next = result.annotations[0]?.anchor;
-  assert.equal(next?.line, 1);
-  assert.equal(next?.orphaned, false);
-  assert.equal(next?.fullLine, false);
-  assert.ok((next?.endColumn ?? 0) <= (after[0]?.length ?? 0));
-});
-
-test('reanchorToLines resets fingerprint and clears orphan state', () => {
-  const lines = splitLines(['alpha', 'beta', 'gamma']);
-  const orphaned = makeAnnotation('a', captureLineAnchor(lines, 1, 1));
-  orphaned.anchor = { ...orphaned.anchor, line: 2, orphaned: true, orphanReason: 'unmatched', confidence: 0.2 };
-  const fixed = reanchorToLines(orphaned, lines, 3);
-  assert.equal(fixed.anchor.line, 3);
-  assert.equal(fixed.anchor.lineText, 'gamma');
-  assert.equal(fixed.anchor.orphaned, false);
-  assert.equal(fixed.anchor.confidence, 1);
-});
-
-test('similarity ranks renames above unrelated lines', () => {
-  const renamed = similarity('return pool.acquire();', 'return pool.acquireConnection();');
-  const unrelated = similarity('return pool.acquire();', 'throw new Error("nope");');
-  assert.ok(renamed > 0.6);
-  assert.ok(unrelated < 0.35);
-  assert.equal(similarity('same', 'same'), 1);
-});
-
-test('buildResolutionContext handles empty documents and duplicate lines', () => {
-  const context = buildResolutionContext(['', 'x', 'x']);
-  assert.equal(context.index.get('x')?.length, 2);
-  assert.equal(context.index.has(''), false);
+  const result = reconcileAfterChanges(annotations, [], ['completely different']);
+  assert.equal(result.annotations.length, 2);
+  assert.deepEqual(result.annotations.map((item) => item.id), ['one', 'two']);
+  assert.ok(result.annotations.every((item) => item.anchor.orphaned));
+  assert.deepEqual(splitLines('a\r\nb\rc'), ['a', 'b', 'c']);
 });

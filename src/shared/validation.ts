@@ -1,428 +1,292 @@
 import {
-  type Anchor,
-  type Annotation,
-  type AnnotationStyle,
-  type DashStyle,
-  type DocumentInfo,
-  type FileAnnotationData,
-  type Manifest,
-  type ManifestFileEntry,
-  type Point,
-  type ShapeKind,
+  MAX_ABS_COORDINATE,
   MAX_ANNOTATIONS_PER_FILE,
-  MAX_POINTS,
-  MAX_TEXT_LENGTH,
+  MAX_CONTEXT_LINE_LENGTH,
+  MAX_LINE_TEXT_LENGTH,
+  MAX_POINTS_PER_STROKE,
+  MAX_STROKE_WIDTH,
+  MIN_STROKE_WIDTH,
   SCHEMA_VERSION,
-  SHAPE_KINDS,
-  clamp,
-  createDefaultStyle,
   isHexColor,
-  isShapeKind,
-  nowIso,
-} from './model';
+  normalizeHexColor,
+  normalizeStrokeStyle,
+  roundCoordinate,
+  type Annotation,
+  type AnnotationDocument,
+  type FreehandAnnotation,
+  type LineAnchor,
+  type OrphanReason,
+  type StrokePoint,
+  type StrokeStyle,
+} from '../models/Annotation';
 
 export interface ValidationIssue {
   path: string;
   message: string;
 }
 
-export interface ValidationResult<T> {
-  ok: boolean;
-  value?: T;
-  errors: ValidationIssue[];
-  warnings: ValidationIssue[];
-}
-
-export interface ValidationLimits {
-  maxAnnotations: number;
-  maxTextLength: number;
-  maxPoints: number;
-  maxAssetPathLength: number;
-}
-
-export const DEFAULT_LIMITS: ValidationLimits = {
-  maxAnnotations: MAX_ANNOTATIONS_PER_FILE,
-  maxTextLength: MAX_TEXT_LENGTH,
-  maxPoints: MAX_POINTS,
-  maxAssetPathLength: 512,
-};
-
-const ALLOWED_ASSET_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
-const DASH_STYLES = new Set<DashStyle>(['solid', 'dashed', 'dotted']);
-const ARROW_HEADS = new Set(['end', 'both']);
-
-function issue(path: string, message: string): ValidationIssue {
-  return { path, message };
-}
+export type ValidationResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; issues: ValidationIssue[] };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function finiteNumber(value: unknown): value is number {
+function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-function safeString(value: unknown, max: number): string {
-  return typeof value === 'string' ? value.slice(0, max) : '';
+function isInteger(value: unknown): value is number {
+  return isFiniteNumber(value) && Number.isInteger(value);
 }
 
-function optionalString(value: unknown, max: number): string | undefined {
-  return typeof value === 'string' ? value.slice(0, max) : undefined;
+function isNonEmptyString(value: unknown, maxLength: number): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= maxLength;
 }
 
-function normalizeContext(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((entry): entry is string => typeof entry === 'string')
-    .slice(0, 4)
-    .map((entry) => entry.replace(/\s+/g, ' ').trim().slice(0, 300));
-}
+const ORPHAN_REASONS: readonly OrphanReason[] = ['deleted', 'changed', 'unmatched'];
 
-/**
- * Asset paths are always relative to the Descript storage directory and always
- * live under `assets/`. This prevents path traversal and accidental references
- * to arbitrary workspace files.
- */
-export function sanitizeAssetPath(value: unknown, maxLength = 512): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const raw = value.trim().replace(/\\/g, '/');
-  if (!raw || raw.length > maxLength) return undefined;
-  if (raw.startsWith('/') || /^[a-zA-Z]:/.test(raw)) return undefined;
-  if (raw.includes('..') || raw.includes('\0')) return undefined;
-  if (!/^assets\/[A-Za-z0-9._/-]+$/.test(raw)) return undefined;
-  const segments = raw.split('/');
-  if (segments.length !== 2 || segments[0] !== 'assets' || !segments[1]) return undefined;
-  if (segments.some((segment) => segment === '.' || segment === '..' || segment.length === 0)) {
+export function validateLineAnchor(
+  raw: unknown,
+  path = 'anchor',
+  issues: ValidationIssue[] = [],
+): LineAnchor | undefined {
+  if (!isRecord(raw)) {
+    issues.push({ path, message: 'Expected an anchor object.' });
     return undefined;
   }
-  return raw;
-}
+  const startIssueCount = issues.length;
 
-export function sanitizeAnnotationId(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-  const id = value.trim();
-  if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) return undefined;
-  return id;
-}
+  const line = raw.line;
+  const column = raw.column;
+  const lineText = raw.lineText;
+  const fingerprint = raw.fingerprint;
+  const contextBefore = raw.contextBefore;
+  const contextAfter = raw.contextAfter;
+  const originalLine = raw.originalLine;
+  const orphaned = raw.orphaned;
+  const orphanReason = raw.orphanReason;
+  const confidence = raw.confidence;
 
-function validateStyle(input: unknown, path: string, errors: ValidationIssue[], warnings: ValidationIssue[]): AnnotationStyle | undefined {
-  if (!isRecord(input)) {
-    warnings.push(issue(path, 'Missing style; using defaults.'));
-    return createDefaultStyle();
+  if (!isInteger(line) || line < 1) issues.push({ path: `${path}.line`, message: 'Expected a 1-based integer line.' });
+  if (!isInteger(column) || column < 0) issues.push({ path: `${path}.column`, message: 'Expected a non-negative integer column.' });
+  if (typeof lineText !== 'string' || lineText.length > MAX_LINE_TEXT_LENGTH) {
+    issues.push({ path: `${path}.lineText`, message: 'Expected normalized line text.' });
   }
-  const defaults = createDefaultStyle();
-  let stroke = defaults.stroke;
-  if (isHexColor(input.stroke)) {
-    stroke = input.stroke.trim();
-  } else if (input.stroke !== undefined) {
-    warnings.push(issue(`${path}.stroke`, 'Invalid stroke color; using default.'));
+  if (!isNonEmptyString(fingerprint, 128)) issues.push({ path: `${path}.fingerprint`, message: 'Expected a fingerprint string.' });
+  if (!Array.isArray(contextBefore) || contextBefore.length > 8) {
+    issues.push({ path: `${path}.contextBefore`, message: 'Expected an array of context lines.' });
+  } else {
+    contextBefore.forEach((entry, index) => {
+      if (typeof entry !== 'string' || entry.length > MAX_CONTEXT_LINE_LENGTH) {
+        issues.push({ path: `${path}.contextBefore[${index}]`, message: 'Expected a short context string.' });
+      }
+    });
   }
-  let textColor = defaults.textColor;
-  if (isHexColor(input.textColor)) {
-    textColor = input.textColor.trim();
-  } else if (input.textColor !== undefined) {
-    warnings.push(issue(`${path}.textColor`, 'Invalid text color; using default.'));
+  if (!Array.isArray(contextAfter) || contextAfter.length > 8) {
+    issues.push({ path: `${path}.contextAfter`, message: 'Expected an array of context lines.' });
+  } else {
+    contextAfter.forEach((entry, index) => {
+      if (typeof entry !== 'string' || entry.length > MAX_CONTEXT_LINE_LENGTH) {
+        issues.push({ path: `${path}.contextAfter[${index}]`, message: 'Expected a short context string.' });
+      }
+    });
   }
-  let fill: string | null = null;
-  if (input.fill !== null && input.fill !== undefined) {
-    if (isHexColor(input.fill)) {
-      fill = input.fill.trim();
-    } else {
-      warnings.push(issue(`${path}.fill`, 'Invalid fill color; using no fill.'));
-    }
+  if (!isInteger(originalLine) || originalLine < 1) {
+    issues.push({ path: `${path}.originalLine`, message: 'Expected a positive original line.' });
   }
-  const dash = typeof input.dash === 'string' && DASH_STYLES.has(input.dash as DashStyle) ? (input.dash as DashStyle) : defaults.dash;
-  if (dash !== input.dash && input.dash !== undefined) {
-    warnings.push(issue(`${path}.dash`, 'Invalid dash style; using solid.'));
+  if (typeof orphaned !== 'boolean') issues.push({ path: `${path}.orphaned`, message: 'Expected a boolean.' });
+  if (orphanReason !== undefined && !(ORPHAN_REASONS as readonly unknown[]).includes(orphanReason)) {
+    issues.push({ path: `${path}.orphanReason`, message: 'Unknown orphan reason.' });
   }
-  const arrowHead = input.arrowHead === 'both' ? 'both' : 'end';
-  if (!ARROW_HEADS.has(arrowHead)) {
-    warnings.push(issue(`${path}.arrowHead`, 'Invalid arrow head style; using end.'));
+  if (!isFiniteNumber(confidence) || confidence < 0 || confidence > 1) {
+    issues.push({ path: `${path}.confidence`, message: 'Expected a confidence between 0 and 1.' });
   }
-  return {
-    stroke,
-    strokeWidth: finiteNumber(input.strokeWidth) ? clamp(input.strokeWidth, 0.25, 50) : defaults.strokeWidth,
-    opacity: finiteNumber(input.opacity) ? clamp(input.opacity, 0, 1) : defaults.opacity,
-    fill,
-    fillOpacity: finiteNumber(input.fillOpacity) ? clamp(input.fillOpacity, 0, 1) : defaults.fillOpacity,
-    dash,
-    fontSize: finiteNumber(input.fontSize) ? clamp(input.fontSize, 5, 160) : defaults.fontSize,
-    textColor,
-    arrowHead: arrowHead as 'end' | 'both',
-    cornerRadius: finiteNumber(input.cornerRadius) ? clamp(input.cornerRadius, 0, 64) : defaults.cornerRadius,
+
+  if (issues.length > startIssueCount) return undefined;
+  const anchor: LineAnchor = {
+    line: line as number,
+    column: column as number,
+    lineText: lineText as string,
+    fingerprint: fingerprint as string,
+    contextBefore: [...(contextBefore as string[])],
+    contextAfter: [...(contextAfter as string[])],
+    originalLine: originalLine as number,
+    orphaned: orphaned as boolean,
+    confidence: confidence as number,
   };
+  if (orphanReason !== undefined) anchor.orphanReason = orphanReason as OrphanReason;
+  return anchor;
 }
 
-function validateAnchor(input: unknown, path: string, errors: ValidationIssue[], warnings: ValidationIssue[]): Anchor | undefined {
-  if (!isRecord(input)) {
-    errors.push(issue(path, 'Missing anchor.'));
+export function validateStrokePoint(
+  raw: unknown,
+  path = 'point',
+  issues: ValidationIssue[] = [],
+): StrokePoint | undefined {
+  if (!isRecord(raw)) {
+    issues.push({ path, message: 'Expected a point object.' });
     return undefined;
   }
-  if (!finiteNumber(input.line) || !Number.isInteger(input.line) || input.line < 1) {
-    errors.push(issue(`${path}.line`, 'Anchor line must be a positive integer.'));
+  const startIssueCount = issues.length;
+  const x = raw.x;
+  const y = raw.y;
+  if (!isFiniteNumber(x) || Math.abs(x) > MAX_ABS_COORDINATE) {
+    issues.push({ path: `${path}.x`, message: 'Expected a finite x coordinate.' });
+  }
+  if (!isFiniteNumber(y) || Math.abs(y) > MAX_ABS_COORDINATE) {
+    issues.push({ path: `${path}.y`, message: 'Expected a finite y coordinate.' });
+  }
+  if (issues.length > startIssueCount) return undefined;
+  return { x: roundCoordinate(x as number), y: roundCoordinate(y as number) };
+}
+
+export function validateStrokeStyle(
+  raw: unknown,
+  path = 'style',
+  issues: ValidationIssue[] = [],
+): StrokeStyle | undefined {
+  if (!isRecord(raw)) {
+    issues.push({ path, message: 'Expected a style object.' });
     return undefined;
   }
-  const line = input.line;
-  const endLineRaw = finiteNumber(input.endLine) && Number.isInteger(input.endLine) ? input.endLine : line;
-  const endLine = Math.max(line, endLineRaw);
-  if (endLine > line && endLineRaw < line) {
-    warnings.push(issue(`${path}.endLine`, 'End line was before start line; clamped.'));
+  const startIssueCount = issues.length;
+  const color = raw.color;
+  const strokeWidth = raw.strokeWidth;
+  if (!isHexColor(color)) {
+    issues.push({ path: `${path}.color`, message: 'Expected a #rgb or #rrggbb color.' });
   }
-  const column = finiteNumber(input.column) ? Math.max(0, Math.floor(input.column)) : 0;
-  const endColumn = finiteNumber(input.endColumn) ? Math.max(0, Math.floor(input.endColumn)) : column;
-  const orphaned = input.orphaned === true;
-  let orphanReason: Anchor['orphanReason'];
-  if (orphaned && (input.orphanReason === 'unmatched' || input.orphanReason === 'invalid' || input.orphanReason === 'deleted')) {
-    orphanReason = input.orphanReason;
-  } else if (orphaned) {
-    orphanReason = 'unmatched';
+  if (!isFiniteNumber(strokeWidth) || strokeWidth < MIN_STROKE_WIDTH || strokeWidth > MAX_STROKE_WIDTH) {
+    issues.push({ path: `${path}.strokeWidth`, message: 'Stroke width is outside the allowed range.' });
   }
+  if (issues.length > startIssueCount) return undefined;
+  return normalizeStrokeStyle({ color: normalizeHexColor(color as string, '#000000'), strokeWidth: strokeWidth as number });
+}
+
+export function validateAnnotation(raw: unknown, path = 'annotation', issues: ValidationIssue[] = []): Annotation | undefined {
+  if (!isRecord(raw)) {
+    issues.push({ path, message: 'Expected an annotation object.' });
+    return undefined;
+  }
+  const startIssueCount = issues.length;
+  if (raw.type !== 'freehand') issues.push({ path: `${path}.type`, message: 'Expected type "freehand".' });
+  if (!isNonEmptyString(raw.id, 128)) issues.push({ path: `${path}.id`, message: 'Expected a non-empty id.' });
+
+  const anchor = validateLineAnchor(raw.anchor, `${path}.anchor`, issues);
+
+  const points: StrokePoint[] = [];
+  if (!Array.isArray(raw.points)) {
+    issues.push({ path: `${path}.points`, message: 'Expected an array of points.' });
+  } else if (raw.points.length === 0 || raw.points.length > MAX_POINTS_PER_STROKE) {
+    issues.push({
+      path: `${path}.points`,
+      message: `Expected between 1 and ${MAX_POINTS_PER_STROKE} points.`,
+    });
+  } else {
+    raw.points.forEach((point, index) => {
+      const validated = validateStrokePoint(point, `${path}.points[${index}]`, issues);
+      if (validated) points.push(validated);
+    });
+  }
+
+  const style = validateStrokeStyle(raw.style, `${path}.style`, issues);
+
+  if (!isNonEmptyString(raw.createdAt, 64) || Number.isNaN(Date.parse(raw.createdAt))) {
+    issues.push({ path: `${path}.createdAt`, message: 'Expected an ISO timestamp.' });
+  }
+  if (!isNonEmptyString(raw.updatedAt, 64) || Number.isNaN(Date.parse(raw.updatedAt))) {
+    issues.push({ path: `${path}.updatedAt`, message: 'Expected an ISO timestamp.' });
+  }
+
+  if (issues.length > startIssueCount || !anchor || !style) return undefined;
   return {
-    line,
-    column,
-    endLine,
-    endColumn,
-    lineText: safeString(input.lineText, 500),
-    contextBefore: normalizeContext(input.contextBefore),
-    contextAfter: normalizeContext(input.contextAfter),
-    blockText: safeString(input.blockText, 2000),
-    orphaned,
-    orphanReason,
-    confidence: finiteNumber(input.confidence) ? clamp(input.confidence, 0, 1) : 1,
-    fullLine: typeof input.fullLine === 'boolean' ? input.fullLine : undefined,
-    span: finiteNumber(input.span)
-      ? Math.max(0, Math.floor(input.span))
-      : Math.max(0, endLine - line),
-  };
-}
-
-function validatePoints(input: unknown, kind: ShapeKind, path: string, errors: ValidationIssue[], limits: ValidationLimits): Point[] | undefined {
-  if (kind !== 'pencil' && kind !== 'line' && kind !== 'arrow') return undefined;
-  if (!Array.isArray(input)) {
-    errors.push(issue(path, 'Shape points are missing.'));
-    return undefined;
-  }
-  if (input.length < 2) {
-    errors.push(issue(path, 'Shape needs at least two points.'));
-    return undefined;
-  }
-  if (input.length > limits.maxPoints) {
-    errors.push(issue(path, `Shape has too many points (${input.length}); maximum is ${limits.maxPoints}.`));
-    return undefined;
-  }
-  const points: Point[] = [];
-  for (const point of input) {
-    if (!isRecord(point) || !finiteNumber(point.x) || !finiteNumber(point.y)) {
-      errors.push(issue(path, 'Shape contains an invalid point.'));
-      return undefined;
-    }
-    points.push({ x: clamp(point.x, 0, 1), y: clamp(point.y, 0, 1) });
-  }
-  if (kind !== 'pencil' && points.length !== 2) {
-    return [points[0] as Point, points[points.length - 1] as Point];
-  }
-  return points;
-}
-
-function validateAnnotation(
-  input: unknown,
-  index: number,
-  errors: ValidationIssue[],
-  warnings: ValidationIssue[],
-  limits: ValidationLimits,
-): Annotation | undefined {
-  const path = `annotations[${index}]`;
-  if (!isRecord(input)) {
-    errors.push(issue(path, 'Annotation must be an object.'));
-    return undefined;
-  }
-  const id = sanitizeAnnotationId(input.id);
-  if (!id) {
-    errors.push(issue(`${path}.id`, 'Annotation id is missing or invalid.'));
-    return undefined;
-  }
-  if (typeof input.kind !== 'string' || !isShapeKind(input.kind) || !(SHAPE_KINDS as readonly string[]).includes(input.kind)) {
-    errors.push(issue(`${path}.kind`, 'Unknown annotation kind.'));
-    return undefined;
-  }
-  const kind = input.kind;
-  const anchor = validateAnchor(input.anchor, `${path}.anchor`, errors, warnings);
-  if (!anchor) return undefined;
-  const style = validateStyle(input.style, `${path}.style`, errors, warnings);
-  if (!style) return undefined;
-
-  const x = finiteNumber(input.x) ? clamp(input.x, -256, 100_000) : 0;
-  const y = finiteNumber(input.y) ? clamp(input.y, -100_000, 100_000) : 0;
-  const width = finiteNumber(input.width) ? clamp(input.width, 0.05, 100_000) : 1;
-  const height = finiteNumber(input.height) ? clamp(input.height, 0.05, 100_000) : 1;
-  const text = typeof input.text === 'string' ? input.text.slice(0, limits.maxTextLength) : undefined;
-  const points = validatePoints(input.points, kind, `${path}.points`, errors, limits);
-  if ((kind === 'pencil' || kind === 'line' || kind === 'arrow') && !points) return undefined;
-
-  let assetPath: string | undefined;
-  let assetMime: string | undefined;
-  let assetAspect: number | undefined;
-  if (kind === 'image') {
-    assetPath = sanitizeAssetPath(input.assetPath, limits.maxAssetPathLength);
-    if (!assetPath) {
-      errors.push(issue(`${path}.assetPath`, 'Image annotation is missing a valid asset path.'));
-      return undefined;
-    }
-    if (typeof input.assetMime === 'string' && ALLOWED_ASSET_MIMES.has(input.assetMime)) {
-      assetMime = input.assetMime;
-    }
-    if (finiteNumber(input.assetAspect) && input.assetAspect > 0) {
-      assetAspect = clamp(input.assetAspect, 0.01, 100);
-    }
-  }
-
-  const createdAt = typeof input.createdAt === 'string' && input.createdAt.length <= 40 ? input.createdAt : nowIso();
-  const updatedAt = typeof input.updatedAt === 'string' && input.updatedAt.length <= 40 ? input.updatedAt : createdAt;
-
-  return {
-    id,
-    kind,
+    id: raw.id as string,
+    type: 'freehand',
     anchor,
-    x,
-    y,
-    width,
-    height,
     points,
-    text,
-    assetPath,
-    assetMime,
-    assetAspect,
     style,
-    createdAt,
-    updatedAt,
+    createdAt: raw.createdAt as string,
+    updatedAt: raw.updatedAt as string,
   };
 }
 
-export function validateAnnotationPayload(input: unknown, limits: ValidationLimits = DEFAULT_LIMITS): ValidationResult<Annotation[]> {
-  const errors: ValidationIssue[] = [];
-  const warnings: ValidationIssue[] = [];
-  if (!Array.isArray(input)) {
-    return { ok: false, errors: [issue('annotations', 'Expected an array of annotations.')], warnings };
+export function validateDocumentPath(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 4096) return false;
+  if (value.includes('\\') || value.includes('\0') || value.startsWith('/') || /^[a-zA-Z]:/.test(value)) return false;
+  const segments = value.split('/');
+  return segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..');
+}
+
+export function validateAnnotationDocument(
+  raw: unknown,
+  options: { expectedPath?: string } = {},
+): ValidationResult<AnnotationDocument> {
+  const issues: ValidationIssue[] = [];
+  if (!isRecord(raw)) {
+    return { ok: false, issues: [{ path: 'root', message: 'Expected a JSON object.' }] };
   }
-  if (input.length > limits.maxAnnotations) {
-    return {
-      ok: false,
-      errors: [issue('annotations', `Too many annotations (${input.length}); maximum is ${limits.maxAnnotations}.`)],
-      warnings,
-    };
+
+  if (raw.schemaVersion !== SCHEMA_VERSION) {
+    issues.push({
+      path: 'schemaVersion',
+      message: `Unsupported schema version (expected ${SCHEMA_VERSION}).`,
+    });
   }
+  if (raw.generator !== undefined && (typeof raw.generator !== 'string' || raw.generator.length > 128)) {
+    issues.push({ path: 'generator', message: 'Expected a generator string.' });
+  }
+
+  const document = raw.document;
+  if (!isRecord(document) || !validateDocumentPath(document.path)) {
+    issues.push({ path: 'document.path', message: 'Expected a workspace-relative POSIX path.' });
+  } else if (options.expectedPath !== undefined && document.path !== options.expectedPath) {
+    issues.push({
+      path: 'document.path',
+      message: `Annotation file belongs to "${document.path}", expected "${options.expectedPath}".`,
+    });
+  }
+
   const annotations: Annotation[] = [];
-  const ids = new Set<string>();
-  input.forEach((entry, index) => {
-    const annotation = validateAnnotation(entry, index, errors, warnings, limits);
-    if (!annotation) return;
-    if (ids.has(annotation.id)) {
-      errors.push(issue(`annotations[${index}].id`, `Duplicate annotation id "${annotation.id}".`));
-      return;
-    }
-    ids.add(annotation.id);
-    annotations.push(annotation);
-  });
-  return { ok: errors.length === 0, value: annotations, errors, warnings };
-}
+  if (!Array.isArray(raw.annotations)) {
+    issues.push({ path: 'annotations', message: 'Expected an array.' });
+  } else if (raw.annotations.length > MAX_ANNOTATIONS_PER_FILE) {
+    issues.push({ path: 'annotations', message: `Too many annotations (max ${MAX_ANNOTATIONS_PER_FILE}).` });
+  } else {
+    const seenIds = new Set<string>();
+    raw.annotations.forEach((entry, index) => {
+      const annotation = validateAnnotation(entry, `annotations[${index}]`, issues);
+      if (!annotation) return;
+      if (seenIds.has(annotation.id)) {
+        issues.push({ path: `annotations[${index}].id`, message: 'Duplicate annotation id.' });
+        return;
+      }
+      seenIds.add(annotation.id);
+      annotations.push(annotation);
+    });
+  }
 
-export function validateFileAnnotationData(
-  input: unknown,
-  expectedPath?: string,
-  limits: ValidationLimits = DEFAULT_LIMITS,
-): ValidationResult<FileAnnotationData> {
-  const errors: ValidationIssue[] = [];
-  const warnings: ValidationIssue[] = [];
-  if (!isRecord(input)) {
-    return { ok: false, errors: [issue('$', 'Annotation file must contain a JSON object.')], warnings };
+  if (!isNonEmptyString(raw.updatedAt, 64) || Number.isNaN(Date.parse(raw.updatedAt))) {
+    issues.push({ path: 'updatedAt', message: 'Expected an ISO timestamp.' });
   }
-  const version = input.schemaVersion;
-  if (!finiteNumber(version)) {
-    errors.push(issue('schemaVersion', 'Missing schema version.'));
-    return { ok: false, errors, warnings };
-  }
-  if (version > SCHEMA_VERSION) {
-    errors.push(issue('schemaVersion', `This file was created by a newer version of Descript (schema ${version}).`));
-    return { ok: false, errors, warnings };
-  }
-  if (version < 1) {
-    errors.push(issue('schemaVersion', `Unsupported schema version ${version}.`));
-    return { ok: false, errors, warnings };
-  }
-  if (!isRecord(input.document)) {
-    errors.push(issue('document', 'Missing document information.'));
-  }
-  const documentRaw = isRecord(input.document) ? input.document : {};
-  const docPath = safeString(documentRaw.path, 2000);
-  if (!docPath) {
-    errors.push(issue('document.path', 'Missing workspace-relative document path.'));
-  } else if (expectedPath && docPath.replace(/\\/g, '/') !== expectedPath) {
-    warnings.push(issue('document.path', `Stored path "${docPath}" does not match expected "${expectedPath}".`));
-  }
-  if (typeof documentRaw.languageId !== 'string') {
-    warnings.push(issue('document.languageId', 'Missing language id.'));
-  }
-  const document: DocumentInfo = {
-    path: docPath,
-    languageId: optionalString(documentRaw.languageId, 80) ?? '',
-  };
-  const annotationsResult = validateAnnotationPayload(input.annotations, limits);
-  errors.push(...annotationsResult.errors);
-  warnings.push(...annotationsResult.warnings);
-  if (!annotationsResult.value) {
-    return { ok: false, errors, warnings };
-  }
-  const data: FileAnnotationData = {
+
+  if (issues.length > 0) return { ok: false, issues };
+
+  const doc: AnnotationDocument = {
     schemaVersion: SCHEMA_VERSION,
-    generator: optionalString(input.generator, 80),
-    document,
-    annotations: annotationsResult.value,
-    updatedAt: typeof input.updatedAt === 'string' && input.updatedAt.length <= 40 ? input.updatedAt : nowIso(),
+    document: { path: (document as Record<string, unknown>).path as string },
+    annotations,
+    updatedAt: raw.updatedAt as string,
   };
-  return { ok: errors.length === 0, value: data, errors, warnings };
+  if (typeof raw.generator === 'string') doc.generator = raw.generator;
+  return { ok: true, value: doc };
 }
 
-export function validateManifest(input: unknown): ValidationResult<Manifest> {
-  const errors: ValidationIssue[] = [];
-  const warnings: ValidationIssue[] = [];
-  if (!isRecord(input)) {
-    return { ok: false, errors: [issue('$', 'Manifest must be an object.')], warnings };
-  }
-  if (input.schemaVersion !== 1) {
-    errors.push(issue('schemaVersion', 'Unsupported manifest schema version.'));
-    return { ok: false, errors, warnings };
-  }
-  const files: ManifestFileEntry[] = [];
-  if (Array.isArray(input.files)) {
-    for (const entry of input.files) {
-      if (!isRecord(entry)) continue;
-      const filePath = safeString(entry.path, 2000);
-      if (!filePath) continue;
-      files.push({
-        path: filePath,
-        annotationCount: finiteNumber(entry.annotationCount) ? Math.max(0, Math.floor(entry.annotationCount)) : 0,
-        orphanedCount: finiteNumber(entry.orphanedCount) ? Math.max(0, Math.floor(entry.orphanedCount)) : 0,
-        updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt.slice(0, 40) : '',
-      });
-    }
-  }
-  return {
-    ok: true,
-    value: {
-      schemaVersion: 1,
-      generator: 'descript',
-      updatedAt: typeof input.updatedAt === 'string' ? input.updatedAt.slice(0, 40) : nowIso(),
-      files,
-    },
-    errors,
-    warnings,
-  };
+export function formatValidationIssues(issues: readonly ValidationIssue[]): string {
+  return issues
+    .slice(0, 5)
+    .map((issue) => `${issue.path}: ${issue.message}`)
+    .join('; ');
 }
 
-export function formatValidationIssues(issues: readonly ValidationIssue[], limit = 4): string {
-  if (issues.length === 0) return '';
-  const shown = issues.slice(0, limit).map((entry) => `${entry.path}: ${entry.message}`);
-  const extra = issues.length > limit ? ` (+${issues.length - limit} more)` : '';
-  return `${shown.join('; ')}${extra}`;
-}
+export type { FreehandAnnotation };

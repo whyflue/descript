@@ -6,7 +6,6 @@
   },
   "search.exclude": {
     "dist": true,
-    "demo/dist": true,
     "node_modules": true
   },
   "typescript.tsc.autoDetect": "off"

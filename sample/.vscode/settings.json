@@ -2,6 +2,6 @@
   "editor.fontSize": 14,
   "editor.lineHeight": 22,
   "editor.fontLigatures": true,
-  "descript.defaultColor": "#8B5CF6",
+  "descript.defaultStrokeColor": "#8B5CF6",
   "descript.defaultStrokeWidth": 2
 }

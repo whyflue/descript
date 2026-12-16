@@ -8,10 +8,9 @@ const watch = process.argv.includes('--watch');
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const dist = path.join(root, 'dist');
+const workersDir = path.join(dist, 'workers');
 
-if (!fs.existsSync(dist)) {
-  fs.mkdirSync(dist, { recursive: true });
-}
+fs.mkdirSync(workersDir, { recursive: true });
 
 /** @type {import('esbuild').BuildOptions} */
 const shared = {
@@ -22,6 +21,10 @@ const shared = {
   target: ['es2022', 'chrome114'],
 };
 
+const envDefine = {
+  'process.env.NODE_ENV': JSON.stringify(production ? 'production' : 'development'),
+};
+
 const extension = {
   ...shared,
   entryPoints: [path.join(root, 'src/extension.ts')],
@@ -29,39 +32,48 @@ const extension = {
   platform: 'node',
   format: 'cjs',
   external: ['vscode'],
-  define: { 'process.env.NODE_ENV': JSON.stringify(production ? 'production' : 'development') },
+  define: envDefine,
+};
+
+const browserShared = {
+  ...shared,
+  platform: 'browser',
+  format: 'iife',
+  define: envDefine,
+  loader: {
+    '.ttf': 'dataurl',
+    '.woff': 'dataurl',
+    '.woff2': 'dataurl',
+  },
 };
 
 const webview = {
-  ...shared,
+  ...browserShared,
   entryPoints: [path.join(root, 'src/webview/main.ts')],
   outfile: path.join(dist, 'webview.js'),
-  platform: 'browser',
-  format: 'iife',
-  loader: { '.woff': 'dataurl', '.woff2': 'dataurl' },
 };
 
-const demo = {
-  ...shared,
-  entryPoints: [path.join(root, 'demo/main.ts')],
-  outfile: path.join(root, 'demo/dist/demo.js'),
-  platform: 'browser',
-  format: 'iife',
-  sourcemap: true,
-  minify: false,
-};
+const workerEntries = [
+  ['editor.worker', 'src/webview/workers/editor.worker.ts'],
+  ['ts.worker', 'src/webview/workers/ts.worker.ts'],
+  ['json.worker', 'src/webview/workers/json.worker.ts'],
+  ['css.worker', 'src/webview/workers/css.worker.ts'],
+  ['html.worker', 'src/webview/workers/html.worker.ts'],
+];
+
+const workers = workerEntries.map(([name, entry]) => ({
+  ...browserShared,
+  entryPoints: [path.join(root, entry)],
+  outfile: path.join(workersDir, `${name}.js`),
+}));
 
 if (watch) {
-  const contexts = await Promise.all([
-    esbuild.context(extension),
-    esbuild.context(webview),
-    esbuild.context(demo),
-  ]);
+  const contexts = await Promise.all(
+    [extension, webview, ...workers].map((options) => esbuild.context(options)),
+  );
   await Promise.all(contexts.map((ctx) => ctx.watch()));
-  console.log('[esbuild] watching extension, webview, and demo');
+  console.log('[esbuild] watching extension, webview, and Monaco workers');
 } else {
-  const tasks = [esbuild.build(extension), esbuild.build(webview)];
-  if (!production) tasks.push(esbuild.build(demo));
-  await Promise.all(tasks);
+  await Promise.all([extension, webview, ...workers].map((options) => esbuild.build(options)));
   console.log('[esbuild] build complete');
 }

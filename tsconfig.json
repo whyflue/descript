@@ -12,10 +12,15 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
+    "baseUrl": ".",
+    "paths": {
+      "monaco-editor": ["node_modules/monaco-editor/esm/vs/index.d.ts"],
+      "monaco-editor/*": ["node_modules/monaco-editor/esm/vs/*"]
+    },
     "sourceMap": true,
     "rootDir": ".",
     "outDir": ".ts-out"
   },
-  "include": ["src/**/*.ts", "demo/**/*.ts"],
+  "include": ["src/**/*.ts"],
   "exclude": ["node_modules", "dist", ".test-out", ".ts-out"]
 }

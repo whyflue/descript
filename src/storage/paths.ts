@@ -1,6 +1,9 @@
 import path from 'node:path';
-import { ASSETS_DIRECTORY, FILE_SUFFIX, FILES_DIRECTORY, STORAGE_DIRECTORY } from '../shared/model';
-import { sanitizeAssetPath } from '../shared/validation';
+import {
+  ANNOTATION_FILE_SUFFIX,
+  ANNOTATIONS_DIRECTORY,
+  STORAGE_DIRECTORY,
+} from '../models/Annotation';
 
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 const UNSAFE_SEGMENT_CHARS = /[<>:"|?*%\\/\u0000-\u001f]/g;
@@ -11,7 +14,7 @@ const UNSAFE_SEGMENT_CHARS = /[<>:"|?*%\\/\u0000-\u001f]/g;
  */
 export function normalizeRelativePath(input: string): string | undefined {
   if (typeof input !== 'string') return undefined;
-  let value = input.trim().replace(/\\/g, '/');
+  let value = input.replace(/\\/g, '/');
   if (!value) return undefined;
   while (value.startsWith('./')) value = value.slice(2);
   value = value.replace(/\/+/g, '/');
@@ -23,12 +26,15 @@ export function normalizeRelativePath(input: string): string | undefined {
 }
 
 /**
- * Encode a single path segment so it is a valid, portable file name on
- * Windows, macOS and Linux while staying human-readable for normal names.
- * Characters that are illegal on Windows (and `%` itself) are percent-encoded.
+ * Encode one path segment so it is a valid, portable file name on Windows,
+ * macOS and Linux while staying human-readable for ordinary names. Characters
+ * that are illegal on Windows (and `%` itself) are percent-encoded.
  */
 export function encodePathSegment(segment: string): string {
-  let encoded = segment.replace(UNSAFE_SEGMENT_CHARS, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`);
+  let encoded = segment.replace(
+    UNSAFE_SEGMENT_CHARS,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
+  );
   if (encoded === '.' || encoded === '..') {
     encoded = encoded.replace(/\./g, '%2E');
   }
@@ -37,7 +43,12 @@ export function encodePathSegment(segment: string): string {
     [...match].map((char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`).join(''),
   );
   if (WINDOWS_RESERVED.test(encoded)) {
-    encoded = `_${encoded}`;
+    // Do not use a plain prefix such as `_`, which could collide with a real
+    // file that already starts with that prefix. Percent-encoding the first
+    // character is reversible and collision-free because `%` itself is
+    // percent-encoded in every segment.
+    const first = encoded.charCodeAt(0);
+    encoded = `%${first.toString(16).toUpperCase().padStart(2, '0')}${encoded.slice(1)}`;
   }
   return encoded || '_';
 }
@@ -52,14 +63,21 @@ export function decodePathSegment(segment: string): string {
 
 export function normalizeStorageDirectory(input: string | undefined): string {
   const fallback = STORAGE_DIRECTORY;
-  if (!input) return fallback;
-  const normalized = normalizeRelativePath(input);
+  if (typeof input !== 'string') return fallback;
+  const trimmed = input.trim();
+  if (!trimmed) return fallback;
+  const normalized = normalizeRelativePath(trimmed);
   if (!normalized) return fallback;
-  // The storage directory should not be the workspace root itself.
-  if (normalized.length === 0) return fallback;
   return normalized;
 }
 
+/**
+ * Annotation file for a source file:
+ *   src/features/App.tsx -> .descript/annotations/src/features/App.tsx.json
+ *
+ * The full workspace-relative path is encoded, so equal file names in
+ * different directories never collide and the layout stays readable.
+ */
 export function annotationFileRelativePath(
   workspaceRelativePath: string,
   storageDirectory: string = STORAGE_DIRECTORY,
@@ -68,37 +86,26 @@ export function annotationFileRelativePath(
   if (!rel) return undefined;
   const dir = normalizeStorageDirectory(storageDirectory);
   const encoded = rel.split('/').map(encodePathSegment).join('/');
-  return `${dir}/${FILES_DIRECTORY}/${encoded}${FILE_SUFFIX}`;
+  return `${dir}/${ANNOTATIONS_DIRECTORY}/${encoded}${ANNOTATION_FILE_SUFFIX}`;
 }
 
-/**
- * Inverse of `annotationFileRelativePath` for scanning the storage folder.
- * Returns the workspace-relative POSIX path, or undefined when the file is
- * not an annotation file of this storage directory.
- */
+/** Inverse of `annotationFileRelativePath` for scanning the storage folder. */
 export function sourcePathFromAnnotationFile(
   storageRelativePath: string,
   storageDirectory: string = STORAGE_DIRECTORY,
 ): string | undefined {
   const dir = normalizeStorageDirectory(storageDirectory);
   const normalized = storageRelativePath.replace(/\\/g, '/');
-  const prefix = `${dir}/${FILES_DIRECTORY}/`;
-  if (!normalized.startsWith(prefix) || !normalized.endsWith(FILE_SUFFIX)) return undefined;
-  const inner = normalized.slice(prefix.length, -FILE_SUFFIX.length);
+  const prefix = `${dir}/${ANNOTATIONS_DIRECTORY}/`;
+  if (!normalized.startsWith(prefix) || !normalized.endsWith(ANNOTATION_FILE_SUFFIX)) return undefined;
+  const inner = normalized.slice(prefix.length, -ANNOTATION_FILE_SUFFIX.length);
   if (!inner) return undefined;
-  const source = inner
-    .split('/')
-    .map(decodePathSegment)
-    .join('/');
+  const source = inner.split('/').map(decodePathSegment).join('/');
   return normalizeRelativePath(source);
 }
 
-export function storagePath(storageDirectory: string, ...segments: string[]): string {
-  return [normalizeStorageDirectory(storageDirectory), ...segments].join('/');
-}
-
-export function assetFileRelativePath(assetPath: string): string | undefined {
-  return sanitizeAssetPath(assetPath);
+export function annotationDirectoryRelativePath(storageDirectory: string = STORAGE_DIRECTORY): string {
+  return `${normalizeStorageDirectory(storageDirectory)}/${ANNOTATIONS_DIRECTORY}`;
 }
 
 export function absoluteFromRelative(root: string, relative: string): string {
@@ -114,18 +121,4 @@ export function absoluteFromRelative(root: string, relative: string): string {
 
 export function toPosixPath(input: string): string {
   return input.split(path.sep).join('/');
-}
-
-export function basenameWithoutExtension(fileName: string): string {
-  const base = fileName.replace(/\\/g, '/').split('/').pop() ?? fileName;
-  const dot = base.lastIndexOf('.');
-  return dot > 0 ? base.slice(0, dot) : base;
-}
-
-export function listFilesDirRelative(storageDirectory: string = STORAGE_DIRECTORY): string {
-  return `${normalizeStorageDirectory(storageDirectory)}/${FILES_DIRECTORY}`;
-}
-
-export function assetsDirRelative(storageDirectory: string = STORAGE_DIRECTORY): string {
-  return `${normalizeStorageDirectory(storageDirectory)}/${ASSETS_DIRECTORY}`;
 }

@@ -1,0 +1,245 @@
+{
+  "schemaVersion": 1,
+  "document": {
+    "path": "src/checkout.ts"
+  },
+  "annotations": [
+    {
+      "id": "sample-reserve-frame",
+      "type": "freehand",
+      "anchor": {
+        "line": 34,
+        "column": 4,
+        "lineText": "const reservation = await this.inventory.reserve(cart.items);",
+        "fingerprint": "119d61f7",
+        "contextBefore": [
+          "const total = roundCurrency(subtotal * (1 + TAX_RATE));",
+          ""
+        ],
+        "contextAfter": [
+          "try {",
+          "const receipt = await this.payments.authorize({"
+        ],
+        "originalLine": 34,
+        "orphaned": false,
+        "confidence": 1
+      },
+      "points": [
+        {
+          "x": 3,
+          "y": -0.1
+        },
+        {
+          "x": 8,
+          "y": -0.2
+        },
+        {
+          "x": 16,
+          "y": -0.15
+        },
+        {
+          "x": 26,
+          "y": -0.2
+        },
+        {
+          "x": 36,
+          "y": -0.12
+        },
+        {
+          "x": 46,
+          "y": -0.18
+        },
+        {
+          "x": 56,
+          "y": -0.13
+        },
+        {
+          "x": 65.5,
+          "y": -0.05
+        },
+        {
+          "x": 66.2,
+          "y": 0.8
+        },
+        {
+          "x": 65.8,
+          "y": 1.8
+        },
+        {
+          "x": 66.3,
+          "y": 2.9
+        },
+        {
+          "x": 65.7,
+          "y": 4
+        },
+        {
+          "x": 66.2,
+          "y": 5.2
+        },
+        {
+          "x": 65.8,
+          "y": 6.4
+        },
+        {
+          "x": 66,
+          "y": 7.4
+        },
+        {
+          "x": 65.2,
+          "y": 7.8
+        },
+        {
+          "x": 59,
+          "y": 7.9
+        },
+        {
+          "x": 50,
+          "y": 7.8
+        },
+        {
+          "x": 40,
+          "y": 7.95
+        },
+        {
+          "x": 30,
+          "y": 7.8
+        },
+        {
+          "x": 20,
+          "y": 7.9
+        },
+        {
+          "x": 10,
+          "y": 7.82
+        },
+        {
+          "x": 3.4,
+          "y": 7.9
+        },
+        {
+          "x": 2.9,
+          "y": 7
+        },
+        {
+          "x": 3.2,
+          "y": 6
+        },
+        {
+          "x": 2.8,
+          "y": 5.1
+        },
+        {
+          "x": 3.1,
+          "y": 4
+        },
+        {
+          "x": 2.7,
+          "y": 3
+        },
+        {
+          "x": 3.2,
+          "y": 2
+        },
+        {
+          "x": 2.8,
+          "y": 1.1
+        },
+        {
+          "x": 3.2,
+          "y": 0.3
+        },
+        {
+          "x": 3,
+          "y": -0.1
+        }
+      ],
+      "style": {
+        "color": "#8B5CF6",
+        "strokeWidth": 2
+      },
+      "createdAt": "2026-12-15T09:00:00.000Z",
+      "updatedAt": "2026-12-15T09:00:00.000Z"
+    },
+    {
+      "id": "sample-removed-legacy-retry",
+      "type": "freehand",
+      "anchor": {
+        "line": 40,
+        "column": 4,
+        "lineText": "const legacyRetry = retryPayment(cart);",
+        "fingerprint": "86edc396",
+        "contextBefore": [
+          "amount: total,",
+          "currency: cart.currency,"
+        ],
+        "contextAfter": [
+          "});",
+          ""
+        ],
+        "originalLine": 40,
+        "orphaned": true,
+        "confidence": 0.44,
+        "orphanReason": "deleted"
+      },
+      "points": [
+        {
+          "x": 4.5,
+          "y": 0.2
+        },
+        {
+          "x": 10,
+          "y": 0.35
+        },
+        {
+          "x": 16,
+          "y": 0.15
+        },
+        {
+          "x": 22,
+          "y": 0.4
+        },
+        {
+          "x": 27,
+          "y": 0.55
+        },
+        {
+          "x": 29.5,
+          "y": 0.95
+        },
+        {
+          "x": 25,
+          "y": 1.15
+        },
+        {
+          "x": 18,
+          "y": 1.05
+        },
+        {
+          "x": 11,
+          "y": 1.2
+        },
+        {
+          "x": 5.5,
+          "y": 1.05
+        },
+        {
+          "x": 3.8,
+          "y": 0.7
+        },
+        {
+          "x": 6.5,
+          "y": 0.35
+        }
+      ],
+      "style": {
+        "color": "#F97316",
+        "strokeWidth": 2
+      },
+      "createdAt": "2026-12-15T09:01:00.000Z",
+      "updatedAt": "2026-12-15T09:01:00.000Z"
+    }
+  ],
+  "updatedAt": "2026-12-16T18:43:15.303Z",
+  "generator": "descript/0.2.0"
+}
