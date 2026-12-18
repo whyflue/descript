@@ -115,7 +115,7 @@ test('validateAnnotationDocument checks schema, path ownership, ids and generato
   const annotation = makeAnnotation('const x = 1;\n', 1);
   const doc: AnnotationDocument = {
     schemaVersion: 1,
-    generator: 'descript/0.2.0',
+    generator: 'descript/0.3.0',
     document: { path: 'src/example.ts' },
     annotations: [annotation],
     updatedAt: '2026-01-01T00:00:00.000Z',

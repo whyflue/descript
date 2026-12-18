@@ -30,7 +30,7 @@ which builds:
 
 Development builds include inline sourcemaps and unminified code, so `dist/` is
 large. `npm run package` sets `--production` (minified, no sourcemaps). There is
-no browser demo or Playwright QA script checked into v0.2.0; validation is through
+no browser demo or Playwright QA script checked into v0.3.0; validation is through
 unit tests plus the Extension Development Host.
 
 ### npm scripts
@@ -357,7 +357,7 @@ Use Node 20+ for `vsce`:
 
 ```bash
 npm run package                           # production dist/
-npx vsce package --no-dependencies        # creates descript-0.2.0.vsix
+npx vsce package --no-dependencies        # creates descript-0.3.0.vsix
 npx vsce ls --no-dependencies             # inspect packaged file list
 ```
 
@@ -372,7 +372,7 @@ Smoke-test the packaged VSIX in a fresh VS Code window (preferably with isolated
 `--user-data-dir`/`--extensions-dir`):
 
 ```bash
-code --install-extension descript-0.2.0.vsix
+code --install-extension descript-0.3.0.vsix
 code --uninstall-extension descript-labs.descript
 ```
 

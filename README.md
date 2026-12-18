@@ -18,11 +18,10 @@ pushes external document changes back into Monaco. Annotations live separately i
 
 ![Descript Editor showing a freehand stroke anchored around lines 34-41 of a TypeScript checkout pipeline, with one orphaned annotation preserved in the toolbar](media/screenshot.png)
 
-> **v0.2.0 is an architecture-first MVP.** It intentionally narrows the product to
-> code editing, anchored freehand drawing with a whole-stroke eraser, and live
-> synchronization of VS Code themes and editor settings. The richer v0.1.0 canvas
-> tools were removed rather than ported onto the new architecture; see
-> [Limitations](#limitations).
+> **v0.3.0 adds a whole-stroke eraser and full VS Code theme/editor-settings
+> synchronization.** The architecture-first MVP remains intentionally focused on
+> code editing, anchored freehand drawing, and live theme/settings sync rather
+> than the richer v0.1.0 canvas tools; see [Limitations](#limitations).
 
 ## What works
 
@@ -182,7 +181,7 @@ Each annotation file is schema version 1:
 ```json
 {
   "schemaVersion": 1,
-  "generator": "descript/0.2.0",
+  "generator": "descript/0.3.0",
   "document": { "path": "src/checkout.ts" },
   "updatedAt": "2026-12-16T00:00:00.000Z",
   "annotations": [

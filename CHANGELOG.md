@@ -4,7 +4,11 @@ All notable changes to Descript are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] — 2026-12-18
+
+Whole-stroke eraser and full VS Code color-theme/editor-settings synchronization
+on top of the v0.2.0 Monaco architecture. Storage schema version 1 is unchanged,
+so existing v0.2.0 annotation files remain readable without migration.
 
 ### Added
 
@@ -53,6 +57,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Expanded geometry, validation, and HTML tests for eraser hit testing, deletion
   protocol parsing, and tool-palette markup; suite now has 72 unit test cases
   across eight files (73 passing entries including the empty `helpers.js`).
+- New annotation documents record `"generator": "descript/0.3.0"` (previously
+  `descript/0.2.0`); schema version 1 is unchanged and older files remain valid.
+
+### Validation
+
+- 73 passing test entries (72 unit tests across eight files plus the empty
+  `helpers.js`), `npm run check-types`, `npm run compile`, and production
+  `npm run package`.
+- Real VS Code Extension Development Host smoke check: built-in Light/Dark Modern
+  and custom JSON theme sync, live color/token customizations, live nested and
+  language-specific `editor.*` settings, whole-stroke eraser persistence with
+  untouched seeded annotations and unchanged source files.
+- Browser harness: local/external text sync, save shortcut, conflict resync,
+  drawing, scroll/resize/font-follow, anchor edit-follow and orphan handling,
+  whole-stroke eraser, and delayed CSS-variable theme switching.
 
 ### Known limitations
 
@@ -153,6 +172,7 @@ First release. **Visualize your code.**
 - Validation and safety: runtime message parser and payload validators at the host boundary, path-encoding and confinement rules, nonce-based webview CSP, and defensive re-validation of stored data.
 - Browser demo harness with mock transport, seeded sample workspace, 37 unit tests, and Playwright-based demo QA scripts.
 
-[Unreleased]: https://github.com/whyflue/descript/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/whyflue/descript/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/whyflue/descript/releases/tag/v0.3.0
 [0.2.0]: https://github.com/whyflue/descript/releases/tag/v0.2.0
 [0.1.0]: https://github.com/whyflue/descript/releases/tag/v0.1.0

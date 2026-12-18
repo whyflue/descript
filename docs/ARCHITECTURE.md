@@ -1,6 +1,6 @@
 # Descript - Technical Architecture
 
-This document describes how the v0.2.0 Descript extension is structured, why the
+This document describes how the v0.3.0 Descript extension is structured, why the
 major decisions were made, and which invariants keep source text, Monaco, SVG
 geometry, and `.descript/` storage consistent.
 
@@ -681,8 +681,8 @@ through `onDidChangeTextDocument` with explicit change ranges.
 ### Layout and path encoding
 
 `AnnotationStorage` stores data under `<workspaceRoot>/.descript/annotations/`.
-The storage directory is fixed to `.descript` in v0.2.0 (`normalizeStorageDirectory`
-still supports a relative override for tests/embedding).
+The storage directory is fixed to `.descript` (`normalizeStorageDirectory` still
+supports a relative override for tests/embedding).
 
 `src/storage/paths.ts`:
 
@@ -744,7 +744,7 @@ messages and storage load/save:
   root; if a backup file lives in the directory, pruning stops naturally), and
   returns `{ filePath: null, removed, annotationCount: 0 }`.
 - **Non-zero annotations:** builds an `AnnotationDocument` (`schemaVersion: 1`,
-  generator `descript/0.2.0`, normalized `document.path`, annotations,
+  generator `descript/0.3.0`, normalized `document.path`, annotations,
   `updatedAt`), validates it with `validateAnnotationDocument` (throwing
   `StorageError('INVALID_DATA')` before touching disk if invalid), serializes
   pretty JSON with trailing newline.

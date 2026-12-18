@@ -18,7 +18,7 @@
  */
 
 export const SCHEMA_VERSION = 1;
-export const GENERATOR = 'descript/0.2.0';
+export const GENERATOR = 'descript/0.3.0';
 export const STORAGE_DIRECTORY = '.descript';
 export const ANNOTATIONS_DIRECTORY = 'annotations';
 export const ANNOTATION_FILE_SUFFIX = '.json';

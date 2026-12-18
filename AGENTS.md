@@ -97,13 +97,16 @@ settings and color themes. TypeScript, bundled with esbuild, no runtime dependen
   sub-scope distinctions collapse).
 - Annotation persistence is separate from source files:
   `.descript/annotations/<encoded workspace-relative path>.json` (schema version
-  1, no manifest/assets). Reserved-name-safe, collision-free per-segment path
-  encoding in `src/storage/paths.ts`. Reading creates nothing; saving zero
-  annotations removes the per-file entry and prunes empty storage. Corrupt/invalid
-  JSON is backed up as `.corrupt-*` and never silently overwritten; existing files
-  are inspected inside the per-file write queue on every save (inspection is not
-  cached, so external corruption after load/save is still backed up). Writes are
-  serialized per file and use temp+rename (Windows remove-then-rename fallback).
+  1, no manifest/assets). New writes use `GENERATOR = 'descript/0.3.0'`; files
+  written by v0.2.0 remain readable because validation accepts any generator
+  string and the schema is unchanged. Reserved-name-safe, collision-free
+  per-segment path encoding in `src/storage/paths.ts`. Reading creates nothing;
+  saving zero annotations removes the per-file entry and prunes empty storage.
+  Corrupt/invalid JSON is backed up as `.corrupt-*` and never silently
+  overwritten; existing files are inspected inside the per-file write queue on
+  every save (inspection is not cached, so external corruption after load/save is
+  still backed up). Writes are serialized per file and use temp+rename (Windows
+  remove-then-rename fallback).
   If freehand autosave fails, remove the annotation by id from the current array
   and notify the webview (`annotationFailed`) to drop the optimistic stroke. If
   deletion persistence fails, restore the removed annotations into the current
@@ -120,7 +123,7 @@ settings and color themes. TypeScript, bundled with esbuild, no runtime dependen
   cross-origin failure.
 - `sample/` is the seeded dev workspace (`src/checkout.ts` with one healthy frame
   anchor line 34 and one intentionally orphaned annotation). `sample/README.md`
-  explains the flow. There is no checked-in demo/QA harness in v0.2.0.
+  explains the flow. There is no checked-in demo/QA harness in v0.3.0.
 
 ## Gotchas
 
@@ -164,6 +167,7 @@ settings and color themes. TypeScript, bundled with esbuild, no runtime dependen
   `sample/src/checkout.ts` and
   `sample/.descript/annotations/src/checkout.ts.json` from git before committing;
   do not include test residue in feature commits.
-- The extension version remains `0.2.0` until a release is explicitly requested;
-  eraser and full theme/settings synchronization are tracked under `[Unreleased]`
-  in `CHANGELOG.md`.
+- Current release is `0.3.0` (tag `v0.3.0`, 2026-12-18), which adds the
+  whole-stroke eraser and full theme/settings synchronization. Start subsequent
+  changes under `[Unreleased]` in `CHANGELOG.md`; bump the version only when a
+  release is explicitly requested.
