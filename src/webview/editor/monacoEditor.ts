@@ -1,7 +1,13 @@
 import * as monaco from 'monaco-editor';
 import { resolveMonacoLanguage } from '../../core/languages';
 import type { AnchorOrigin, EditorMetrics } from '../../core/geometry';
-import type { EditorSettings, EolString, ThemeKind } from '../../shared/protocol';
+import {
+  MONACO_THEME_COLOR_BINDINGS,
+  normalizeThemeColor,
+  type EditorTheme,
+  type ThemeKind,
+} from '../../core/theme';
+import type { EditorSettings, EolString } from '../../shared/protocol';
 
 export interface MonacoEditorInit {
   container: HTMLElement;
@@ -10,7 +16,7 @@ export interface MonacoEditorInit {
   text: string;
   eol: EolString;
   settings: EditorSettings;
-  theme: ThemeKind;
+  theme: EditorTheme;
 }
 
 export interface ClientLineLocation {
@@ -21,29 +27,9 @@ export interface ClientLineLocation {
 }
 
 const THEME_NAME = 'descript';
-const THEME_VARIABLES: ReadonlyArray<readonly [string, string]> = [
-  ['editor.background', '--vscode-editor-background'],
-  ['editor.foreground', '--vscode-editor-foreground'],
-  ['editorLineNumber.foreground', '--vscode-editorLineNumber-foreground'],
-  ['editorLineNumber.activeForeground', '--vscode-editorLineNumber-activeForeground'],
-  ['editor.lineHighlightBackground', '--vscode-editor-lineHighlightBackground'],
-  ['editor.lineHighlightBorder', '--vscode-editor-lineHighlightBorder'],
-  ['editorCursor.foreground', '--vscode-editorCursor-foreground'],
-  ['editor.selectionBackground', '--vscode-editor-selectionBackground'],
-  ['editor.inactiveSelectionBackground', '--vscode-editor-inactiveSelectionBackground'],
-  ['editorIndentGuide.background1', '--vscode-editorIndentGuide-background1'],
-  ['editorIndentGuide.activeBackground1', '--vscode-editorIndentGuide-activeBackground1'],
-  ['editorWidget.background', '--vscode-editorWidget-background'],
-  ['editorWidget.border', '--vscode-editorWidget-border'],
-  ['editorSuggestWidget.background', '--vscode-editorSuggestWidget-background'],
-  ['editorSuggestWidget.border', '--vscode-editorSuggestWidget-border'],
-  ['editorSuggestWidget.selectedBackground', '--vscode-editorSuggestWidget-selectedBackground'],
-  ['editorHoverWidget.background', '--vscode-editorHoverWidget-background'],
-  ['editorHoverWidget.border', '--vscode-editorHoverWidget-border'],
-  ['scrollbarSlider.background', '--vscode-scrollbarSlider-background'],
-  ['scrollbarSlider.hoverBackground', '--vscode-scrollbarSlider-hoverBackground'],
-  ['scrollbarSlider.activeBackground', '--vscode-scrollbarSlider-activeBackground'],
-];
+const THEME_VARIABLES: ReadonlyArray<readonly [string, string]> = MONACO_THEME_COLOR_BINDINGS.map(
+  ([monacoId, vscodeColorId]) => [monacoId, `--vscode-${vscodeColorId.replace(/\./g, '-')}`] as const,
+);
 
 function builtinBase(theme: ThemeKind): 'vs' | 'vs-dark' | 'hc-black' | 'hc-light' {
   switch (theme) {
@@ -59,53 +45,40 @@ function builtinBase(theme: ThemeKind): 'vs' | 'vs-dark' | 'hc-black' | 'hc-ligh
   }
 }
 
-function hexChannel(value: number): string {
-  return Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0').toUpperCase();
-}
-
-/** Convert a VS Code CSS color (hex/rgb/rgba) into a Monaco-compatible hex color. */
-function toMonacoColor(raw: string): string | undefined {
-  const value = raw.trim();
-  if (!value) return undefined;
-  if (/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(value)) {
-    return value;
-  }
-  const match = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(value);
-  if (!match) return undefined;
-  const red = Number(match[1]);
-  const green = Number(match[2]);
-  const blue = Number(match[3]);
-  if (![red, green, blue].every(Number.isFinite)) return undefined;
-  const alphaText = match[4];
-  let result = `#${hexChannel(red)}${hexChannel(green)}${hexChannel(blue)}`;
-  if (alphaText !== undefined) {
-    const alpha = Number(alphaText);
-    if (!Number.isFinite(alpha)) return undefined;
-    result += hexChannel(Math.max(0, Math.min(1, alpha)) * 255);
-  }
-  return result;
-}
-
-function readThemeColors(): { [colorId: string]: string } {
-  // VS Code injects its theme variables onto the webview document; reading the
-  // body's computed style resolves variables defined on either html or body.
-  const computed = getComputedStyle(document.body);
+function readThemeColors(theme: EditorTheme): { [colorId: string]: string } {
   const colors: { [colorId: string]: string } = {};
+  // Theme-file colors give an immediate, race-free baseline for the active
+  // theme, including token colors and workbench color customizations.
+  for (const [monacoId, raw] of Object.entries(theme.colors)) {
+    const value = normalizeThemeColor(raw);
+    if (value) colors[monacoId] = value;
+  }
+  // VS Code injects fully resolved workbench colors (including derived
+  // defaults) as CSS variables onto the webview document. They take
+  // precedence once they have switched to the new theme.
+  const computed = getComputedStyle(document.body);
   for (const [monacoId, cssVariable] of THEME_VARIABLES) {
-    const value = toMonacoColor(computed.getPropertyValue(cssVariable));
+    const value = normalizeThemeColor(computed.getPropertyValue(cssVariable));
     if (value) colors[monacoId] = value;
   }
   return colors;
 }
 
-function defineDescriptTheme(theme: ThemeKind): void {
+function defineDescriptTheme(
+  theme: EditorTheme,
+  colors: { [colorId: string]: string } = readThemeColors(theme),
+): void {
   monaco.editor.defineTheme(THEME_NAME, {
-    base: builtinBase(theme),
+    base: builtinBase(theme.kind),
     inherit: true,
-    rules: [],
-    colors: readThemeColors(),
+    rules: theme.rules,
+    colors,
   });
-  document.body.dataset.theme = theme;
+  document.body.dataset.theme = theme.kind;
+}
+
+function themeSignature(theme: EditorTheme, colors: { [colorId: string]: string }): string {
+  return `${theme.kind}|${theme.name}|${JSON.stringify(theme.rules)}|${JSON.stringify(colors)}`;
 }
 
 /**
@@ -119,10 +92,17 @@ export class MonacoEditorHost {
   readonly model: monaco.editor.ITextModel;
   private settings: EditorSettings;
   private readonly container: HTMLElement;
+  private currentTheme: EditorTheme;
+  private themeSignature = '';
+  private themeFrame: number | null = null;
+  private themeTimers: number[] = [];
+  private themeObserver: MutationObserver | undefined;
+  private disposed = false;
 
   constructor(init: MonacoEditorInit) {
     this.container = init.container;
     this.settings = init.settings;
+    this.currentTheme = init.theme;
 
     // Enable JSX in the TypeScript worker while preserving its other defaults.
     try {
@@ -150,52 +130,101 @@ export class MonacoEditorHost {
     this.model.setEOL(
       init.eol === '\r\n' ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF,
     );
-    this.model.updateOptions({ tabSize: init.settings.tabSize, insertSpaces: init.settings.insertSpaces });
+    this.model.updateOptions({
+      tabSize: init.settings.editor.tabSize,
+      insertSpaces: init.settings.editor.insertSpaces,
+      trimAutoWhitespace: init.settings.editor.trimAutoWhitespace,
+      bracketColorizationOptions: init.settings.editor.bracketPairColorization,
+    });
 
-    defineDescriptTheme(init.theme);
+    const initialColors = readThemeColors(init.theme);
+    defineDescriptTheme(init.theme, initialColors);
+    this.themeSignature = themeSignature(init.theme, initialColors);
     this.editor = monaco.editor.create(init.container, {
+      ...init.settings.editor,
       model: this.model,
       theme: THEME_NAME,
       automaticLayout: true,
       ariaLabel: 'Code editor',
-      lineNumbers: 'on',
-      glyphMargin: false,
-      folding: true,
-      contextmenu: true,
       fixedOverflowWidgets: true,
-      fontFamily: init.settings.fontFamily,
-      fontSize: init.settings.fontSize,
-      lineHeight: init.settings.lineHeight,
-      fontLigatures: init.settings.fontLigatures,
-      tabSize: init.settings.tabSize,
-      insertSpaces: init.settings.insertSpaces,
-      wordWrap: init.settings.wordWrap,
-      wordWrapColumn: init.settings.wordWrapColumn,
-      minimap: { enabled: init.settings.minimap },
-      scrollBeyondLastLine: init.settings.scrollBeyondLastLine,
-      scrollbar: { useShadows: false },
-      renderLineHighlight: 'line',
-      smoothScrolling: true,
-    });
+    } as unknown as monaco.editor.IStandaloneEditorConstructionOptions);
+
+    this.observeThemeChanges();
+    // VS Code can inject/update the webview theme CSS variables just after the
+    // custom editor starts or after a theme-changed message. Re-check both when
+    // the injected styles mutate and on a couple of short timers.
+    this.scheduleThemeRefresh(true);
   }
 
   updateSettings(settings: EditorSettings): void {
     this.settings = settings;
-    this.editor.updateOptions({
-      fontFamily: settings.fontFamily,
-      fontSize: settings.fontSize,
-      lineHeight: settings.lineHeight,
-      fontLigatures: settings.fontLigatures,
-      wordWrap: settings.wordWrap,
-      wordWrapColumn: settings.wordWrapColumn,
-      minimap: { enabled: settings.minimap },
-      scrollBeyondLastLine: settings.scrollBeyondLastLine,
+    this.editor.updateOptions(
+      settings.editor as unknown as Parameters<monaco.editor.IStandaloneCodeEditor['updateOptions']>[0],
+    );
+    this.model.updateOptions({
+      tabSize: settings.editor.tabSize,
+      insertSpaces: settings.editor.insertSpaces,
+      trimAutoWhitespace: settings.editor.trimAutoWhitespace,
+      bracketColorizationOptions: settings.editor.bracketPairColorization,
     });
-    this.model.updateOptions({ tabSize: settings.tabSize, insertSpaces: settings.insertSpaces });
   }
 
-  updateTheme(theme: ThemeKind): void {
-    defineDescriptTheme(theme);
+  updateTheme(theme: EditorTheme): void {
+    this.currentTheme = theme;
+    this.scheduleThemeRefresh(true);
+  }
+
+  private observeThemeChanges(): void {
+    if (typeof MutationObserver === 'undefined') return;
+    this.themeObserver = new MutationObserver(() => this.scheduleThemeRefresh());
+    // VS Code applies a color theme by replacing the webview's injected CSS
+    // variables/classes. Watch those containers without watching body
+    // `data-theme` (which this class writes) so the observer cannot loop.
+    this.themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'style', 'data-theme-kind', 'data-vscode-theme-kind'],
+    });
+    this.themeObserver.observe(document.head, {
+      attributes: true,
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+    this.themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class', 'style'] });
+  }
+
+  private scheduleThemeRefresh(resetRetries = false): void {
+    if (this.disposed) return;
+    if (resetRetries) {
+      for (const timer of this.themeTimers.splice(0)) window.clearTimeout(timer);
+    }
+    if (this.themeFrame === null) {
+      this.themeFrame = window.requestAnimationFrame(() => {
+        this.themeFrame = null;
+        this.refreshThemeIfNeeded();
+      });
+    }
+    if (this.themeTimers.length > 0) return;
+    // Keep a few delayed checks: the themeChanged event can arrive before the
+    // webview's CSS variables finish switching, and CSSOM updates may not emit
+    // DOM mutations. refreshThemeIfNeeded only touches Monaco when the colors
+    // actually changed.
+    for (const delay of [60, 200, 500]) {
+      const timer = window.setTimeout(() => {
+        this.themeTimers = this.themeTimers.filter((id) => id !== timer);
+        this.refreshThemeIfNeeded();
+      }, delay);
+      this.themeTimers.push(timer);
+    }
+  }
+
+  private refreshThemeIfNeeded(): void {
+    if (this.disposed) return;
+    const colors = readThemeColors(this.currentTheme);
+    const signature = themeSignature(this.currentTheme, colors);
+    if (signature === this.themeSignature) return;
+    this.themeSignature = signature;
+    defineDescriptTheme(this.currentTheme, colors);
     monaco.editor.setTheme(THEME_NAME);
   }
 
@@ -207,13 +236,13 @@ export class MonacoEditorHost {
         ? fontInfo.typicalHalfwidthCharacterWidth
         : fontInfo.spaceWidth > 0
           ? fontInfo.spaceWidth
-          : Math.max(1, this.settings.fontSize * 0.6);
+          : Math.max(1, this.settings.editor.fontSize * 0.6);
     const lineHeight =
       fontInfo.lineHeight > 0
         ? fontInfo.lineHeight
-        : this.settings.lineHeight > 0
-          ? this.settings.lineHeight
-          : Math.max(1, Math.round(this.settings.fontSize * 1.5));
+        : this.settings.editor.lineHeight > 0
+          ? this.settings.editor.lineHeight
+          : Math.max(1, Math.round(this.settings.editor.fontSize * 1.5));
     return { charWidth, lineHeight };
   }
 
@@ -276,6 +305,15 @@ export class MonacoEditorHost {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    if (this.themeFrame !== null) {
+      window.cancelAnimationFrame(this.themeFrame);
+      this.themeFrame = null;
+    }
+    for (const timer of this.themeTimers.splice(0)) window.clearTimeout(timer);
+    this.themeObserver?.disconnect();
+    this.themeObserver = undefined;
     this.editor.dispose();
     this.model.dispose();
   }

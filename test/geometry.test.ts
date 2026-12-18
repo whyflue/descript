@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  ERASER_RADIUS,
   buildSmoothPath,
+  eraserTouchesStroke,
+  pointToSegmentDistanceSquared,
   pointsToSvgPath,
+  segmentToSegmentDistanceSquared,
   strokeToViewportPoints,
   unitsToViewportPoint,
   viewportPointToUnits,
@@ -106,4 +110,73 @@ test('pointsToSvgPath applies anchor origin and metrics before smoothing', () =>
     metrics,
   );
   assert.equal(path, 'M 28 40 Q 36 60 40 55 L 44 50');
+});
+
+test('segment distance helpers cover points, crossings, parallels and zero-length segments', () => {
+  const origin = { x: 0, y: 0 };
+  const right = { x: 10, y: 0 };
+  assert.equal(pointToSegmentDistanceSquared({ x: 5, y: 5 }, origin, right), 25);
+  assert.equal(pointToSegmentDistanceSquared({ x: 15, y: 4 }, origin, right), 41);
+  assert.equal(pointToSegmentDistanceSquared({ x: 5, y: 6 }, { x: 2, y: 2 }, { x: 2, y: 2 }), 25);
+
+  assert.equal(segmentToSegmentDistanceSquared(origin, right, { x: 5, y: -5 }, { x: 5, y: 5 }), 0);
+  assert.equal(segmentToSegmentDistanceSquared(origin, right, { x: 0, y: 3 }, { x: 10, y: 3 }), 9);
+  assert.equal(segmentToSegmentDistanceSquared(origin, right, { x: 13, y: 4 }, { x: 20, y: 4 }), 25);
+  assert.equal(segmentToSegmentDistanceSquared({ x: 5, y: 5 }, { x: 5, y: 5 }, { x: 8, y: 9 }, { x: 8, y: 9 }), 25);
+});
+
+test('eraserTouchesStroke deletes a whole stroke on any contact within its footprint', () => {
+  assert.equal(ERASER_RADIUS, 12);
+  const horizontal = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+  ];
+  const corner = [
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 100, y: 100 },
+  ];
+
+  // Radius 12 + half stroke width 2 = 14px contact threshold.
+  assert.equal(eraserTouchesStroke(horizontal, 4, { x: 50, y: 14 }, { x: 50, y: 14 }, 12), true);
+  assert.equal(eraserTouchesStroke(horizontal, 4, { x: 50, y: 14.1 }, { x: 50, y: 14.1 }, 12), false);
+
+  // A click or drag touching a middle/tail segment hits the entire stroke.
+  assert.equal(eraserTouchesStroke(corner, 2, { x: 100, y: 50 }, { x: 100, y: 50 }), true);
+  assert.equal(eraserTouchesStroke(corner, 2, { x: 40, y: -30 }, { x: 40, y: 30 }), true);
+  assert.equal(eraserTouchesStroke(corner, 2, { x: 20, y: 30 }, { x: 80, y: 30 }), false);
+
+  // Crossing segments intersect even when their endpoints are far apart.
+  assert.equal(
+    eraserTouchesStroke(
+      [
+        { x: 50, y: -40 },
+        { x: 50, y: 40 },
+      ],
+      2,
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      1,
+    ),
+    true,
+  );
+  assert.equal(
+    eraserTouchesStroke(
+      [
+        { x: 50, y: -40 },
+        { x: 50, y: 40 },
+      ],
+      2,
+      { x: 0, y: 0 },
+      { x: 10, y: 0 },
+      1,
+    ),
+    false,
+  );
+
+  // Single-point strokes are dots expanded by half their width.
+  assert.equal(eraserTouchesStroke([{ x: 10, y: 10 }], 4, { x: 0, y: 0 }, { x: 0, y: 0 }), false);
+  assert.equal(eraserTouchesStroke([{ x: 10, y: 10 }], 4, { x: 10, y: 10 }, { x: 10, y: 10 }, 0), true);
+  assert.equal(eraserTouchesStroke([], 4, { x: 0, y: 0 }, { x: 0, y: 0 }), false);
+  assert.equal(eraserTouchesStroke(horizontal, Number.NaN, { x: 0, y: 0 }, { x: 0, y: 0 }), false);
 });

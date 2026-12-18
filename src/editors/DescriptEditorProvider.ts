@@ -13,7 +13,8 @@ import {
 import { AnnotationStorage } from '../storage/AnnotationStorage';
 import { normalizeRelativePath, toPosixPath } from '../storage/paths';
 import { buildEditorHtml, buildErrorHtml, type WebviewAssetUris } from '../webview/html';
-import { eolOf, readEditorSettings, readThemeKind } from './editorSettings';
+import { eolOf, readEditorSettings } from './editorSettings';
+import { readEditorTheme } from './editorTheme';
 
 export const VIEW_TYPE = 'descript.editor';
 
@@ -84,13 +85,24 @@ export class DescriptEditorProvider implements vscode.CustomTextEditorProvider, 
     this.disposables.push(
       vscode.workspace.onDidChangeTextDocument((event) => this.onDocumentChanged(event)),
       vscode.window.onDidChangeActiveColorTheme(() => {
-        this.broadcast({ type: 'themeChanged', theme: readThemeKind() });
+        this.broadcastTheme();
       }),
       vscode.workspace.onDidChangeConfiguration((event) => {
-        if (!event.affectsConfiguration('editor') && !event.affectsConfiguration('descript')) return;
+        const editorOrDescriptChanged =
+          event.affectsConfiguration('editor') || event.affectsConfiguration('descript');
+        const themeChanged =
+          editorOrDescriptChanged ||
+          event.affectsConfiguration('workbench.colorTheme') ||
+          event.affectsConfiguration('workbench.colorCustomizations');
+        if (!editorOrDescriptChanged && !themeChanged) return;
         for (const session of this.sessionsByUri.values()) {
           if (!session.initialized || session.disposed) continue;
-          this.post(session, { type: 'settingsChanged', settings: readEditorSettings(session.document) });
+          if (editorOrDescriptChanged) {
+            this.post(session, { type: 'settingsChanged', settings: readEditorSettings(session.document) });
+          }
+          if (themeChanged) {
+            this.post(session, { type: 'themeChanged', theme: readEditorTheme(session.document) });
+          }
         }
       }),
     );
@@ -273,6 +285,10 @@ export class DescriptEditorProvider implements vscode.CustomTextEditorProvider, 
         await this.handleCreateFreehand(session, message);
         break;
 
+      case 'deleteAnnotations':
+        await this.handleDeleteAnnotations(session, message);
+        break;
+
       case 'fatal':
         this.logger.error(`Descript webview failed in ${session.relativePath}: ${message.message}`);
         void vscode.window.showErrorMessage(`Descript editor failed to start: ${message.message}`);
@@ -294,7 +310,7 @@ export class DescriptEditorProvider implements vscode.CustomTextEditorProvider, 
       eol: eolOf(session.document),
       annotations: session.annotations,
       settings: readEditorSettings(session.document),
-      theme: readThemeKind(),
+      theme: readEditorTheme(session.document),
     });
     if (session.startupWarning) {
       this.post(session, { type: 'notice', level: 'warning', message: session.startupWarning });
@@ -422,6 +438,55 @@ export class DescriptEditorProvider implements vscode.CustomTextEditorProvider, 
     });
   }
 
+  private async handleDeleteAnnotations(
+    session: CanvasSession,
+    message: Extract<WebviewToHostMessage, { type: 'deleteAnnotations' }>,
+  ): Promise<void> {
+    if (session.disposed || !session.initialized) return;
+    const ids = new Set(message.ids);
+    const removed = session.annotations.filter((item) => ids.has(item.id));
+    if (removed.length === 0) {
+      this.post(session, {
+        type: 'annotationsUpdated',
+        annotations: session.annotations,
+        acknowledgedDeletionId: message.deletionId,
+      });
+      return;
+    }
+
+    const remaining = session.annotations.filter((item) => !ids.has(item.id));
+    session.annotations = remaining;
+    try {
+      await session.storage.save(session.relativePath, remaining);
+      if (session.disposed) return;
+    } catch (error) {
+      this.logger.error(`Could not delete annotation in ${session.relativePath}`, error);
+      if (session.disposed) return;
+      // Restore the erased annotations into the *current* collection so an
+      // anchor reconciliation that ran while saving is not lost.
+      const currentIds = new Set(session.annotations.map((item) => item.id));
+      const restored = removed.filter((item) => !currentIds.has(item.id));
+      if (restored.length > 0) session.annotations = [...session.annotations, ...restored];
+      this.post(session, {
+        type: 'annotationsUpdated',
+        annotations: session.annotations,
+        acknowledgedDeletionId: message.deletionId,
+      });
+      this.post(session, {
+        type: 'notice',
+        level: 'error',
+        message: `Could not delete annotation: ${messageOf(error)}`,
+      });
+      return;
+    }
+
+    this.post(session, {
+      type: 'annotationsUpdated',
+      annotations: session.annotations,
+      acknowledgedDeletionId: message.deletionId,
+    });
+  }
+
   // -------------------------------------------------------------------------
   // Document changes and anchor reconciliation
   // -------------------------------------------------------------------------
@@ -524,9 +589,10 @@ export class DescriptEditorProvider implements vscode.CustomTextEditorProvider, 
     });
   }
 
-  private broadcast(message: HostToWebviewMessage): void {
+  private broadcastTheme(): void {
     for (const session of this.sessionsByUri.values()) {
-      if (session.initialized && !session.disposed) this.post(session, message);
+      if (!session.initialized || session.disposed) continue;
+      this.post(session, { type: 'themeChanged', theme: readEditorTheme(session.document) });
     }
   }
 

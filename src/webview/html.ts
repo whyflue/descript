@@ -70,6 +70,21 @@ export function buildEditorHtml(options: EditorHtmlOptions): string {
     <div id="editor-shell" class="editor-shell">
       <div id="monaco-editor" class="monaco-host" role="region" aria-label="Code editor"></div>
       <svg id="drawing-overlay" class="drawing-overlay" aria-hidden="true"></svg>
+      <div id="draw-tools" class="draw-tools" role="toolbar" aria-label="Drawing tools" hidden>
+        <button id="tool-pen" class="tool-button" type="button" aria-pressed="true" title="Pen — draw freehand strokes" aria-label="Pen">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+            <path d="M2.5 11.5c2.2-.7 2.2-4.8 4.5-5.5 1.6-.5 2.2 1 1.3 2.2-1.3 1.7-4 1.1-5.1-.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+            <path d="M9.2 12.8l4.3-4.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+        </button>
+        <button id="tool-eraser" class="tool-button" type="button" aria-pressed="false" title="Eraser — touch a stroke to delete the whole stroke" aria-label="Eraser">
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" aria-hidden="true">
+            <path d="M6.2 13.2 2.4 9.4a1.3 1.3 0 0 1 0-1.8l5.3-5.3a1.3 1.3 0 0 1 1.8 0l3 3a1.3 1.3 0 0 1 0 1.8l-4.8 4.8-1.5 1.3z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+            <path d="M5.6 5.2l5.2 5.2M7.4 13.2h6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </div>
+      <div id="eraser-cursor" class="eraser-cursor" aria-hidden="true" hidden></div>
       <div id="loading" class="loading" role="status">Loading editor…</div>
     </div>
     <div id="notice" class="notice" role="alert" hidden></div>

@@ -234,6 +234,32 @@ test('parseWebviewMessage validates and sanitizes freehand annotations from the 
   assert.equal(parseWebviewMessage({ ...raw, points: tooManyPoints }), undefined);
 });
 
+test('parseWebviewMessage validates deleteAnnotations requests', () => {
+  assert.deepEqual(parseWebviewMessage({ type: 'deleteAnnotations', deletionId: 'd-abc_1', ids: ['a-1', 'a-2', 'a-1'] }), {
+    type: 'deleteAnnotations',
+    deletionId: 'd-abc_1',
+    ids: ['a-1', 'a-2'],
+  });
+
+  const invalid: unknown[] = [
+    { type: 'deleteAnnotations', ids: ['a-1'] },
+    { type: 'deleteAnnotations', deletionId: 'bad id', ids: ['a-1'] },
+    { type: 'deleteAnnotations', deletionId: '', ids: ['a-1'] },
+    { type: 'deleteAnnotations', deletionId: 'd-1', ids: [] },
+    { type: 'deleteAnnotations', deletionId: 'd-1', ids: 'a-1' },
+    { type: 'deleteAnnotations', deletionId: 'd-1', ids: [''] },
+    { type: 'deleteAnnotations', deletionId: 'd-1', ids: [42] },
+    { type: 'deleteAnnotations', deletionId: 'd-1', ids: ['x'.repeat(129)] },
+    { type: 'deleteAnnotations', deletionId: 'd-1', ids: [null] },
+  ];
+  for (const candidate of invalid) {
+    assert.equal(parseWebviewMessage(candidate), undefined, JSON.stringify(candidate));
+  }
+
+  const tooMany = Array.from({ length: MAX_ANNOTATIONS_PER_FILE + 1 }, (_, index) => `id-${index}`);
+  assert.equal(parseWebviewMessage({ type: 'deleteAnnotations', deletionId: 'd-1', ids: tooMany }), undefined);
+});
+
 test('default stroke settings are normalized by validation helpers', () => {
   assert.equal(DEFAULT_STROKE_COLOR, '#F97316');
   const lines = splitLines('const x = 1;\n');

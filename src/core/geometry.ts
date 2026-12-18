@@ -29,6 +29,9 @@ export interface EditorMetrics {
   lineHeight: number;
 }
 
+/** Radius in CSS pixels of the circular eraser footprint. */
+export const ERASER_RADIUS = 12;
+
 export function viewportPointToUnits(
   viewportPoint: ScreenPoint,
   anchorOrigin: AnchorOrigin,
@@ -106,4 +109,87 @@ export function pointsToSvgPath(
   metrics: EditorMetrics,
 ): string {
   return buildSmoothPath(strokeToViewportPoints(points, anchorOrigin, metrics));
+}
+
+function finitePoint(point: ScreenPoint): boolean {
+  return Number.isFinite(point.x) && Number.isFinite(point.y);
+}
+
+/** Squared distance from a point to a finite line segment (zero-length safe). */
+export function pointToSegmentDistanceSquared(point: ScreenPoint, start: ScreenPoint, end: ScreenPoint): number {
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared === 0) {
+    const px = point.x - start.x;
+    const py = point.y - start.y;
+    return px * px + py * py;
+  }
+  const projection = ((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSquared;
+  const t = Math.max(0, Math.min(1, projection));
+  const closestX = start.x + t * dx;
+  const closestY = start.y + t * dy;
+  const px = point.x - closestX;
+  const py = point.y - closestY;
+  return px * px + py * py;
+}
+
+function cross(origin: ScreenPoint, a: ScreenPoint, b: ScreenPoint): number {
+  return (a.x - origin.x) * (b.y - origin.y) - (a.y - origin.y) * (b.x - origin.x);
+}
+
+function segmentsIntersect(aStart: ScreenPoint, aEnd: ScreenPoint, bStart: ScreenPoint, bEnd: ScreenPoint): boolean {
+  const d1 = cross(bStart, bEnd, aStart);
+  const d2 = cross(bStart, bEnd, aEnd);
+  const d3 = cross(aStart, aEnd, bStart);
+  const d4 = cross(aStart, aEnd, bEnd);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+/** Squared distance between two line segments; zero when they touch or cross. */
+export function segmentToSegmentDistanceSquared(
+  aStart: ScreenPoint,
+  aEnd: ScreenPoint,
+  bStart: ScreenPoint,
+  bEnd: ScreenPoint,
+): number {
+  if (segmentsIntersect(aStart, aEnd, bStart, bEnd)) return 0;
+  return Math.min(
+    pointToSegmentDistanceSquared(aStart, bStart, bEnd),
+    pointToSegmentDistanceSquared(aEnd, bStart, bEnd),
+    pointToSegmentDistanceSquared(bStart, aStart, aEnd),
+    pointToSegmentDistanceSquared(bEnd, aStart, aEnd),
+  );
+}
+
+/**
+ * Hit-test an eraser gesture (a segment from `eraserFrom` to `eraserTo`, or a
+ * single point when both are equal) against a stroke polyline. The eraser
+ * footprint and half of the stroke width count as contact, so touching any part
+ * of a stroke marks the whole stroke for deletion.
+ */
+export function eraserTouchesStroke(
+  points: readonly ScreenPoint[],
+  strokeWidth: number,
+  eraserFrom: ScreenPoint,
+  eraserTo: ScreenPoint,
+  eraserRadius = ERASER_RADIUS,
+): boolean {
+  if (points.length === 0 || !finitePoint(eraserFrom) || !finitePoint(eraserTo)) return false;
+  if (!Number.isFinite(strokeWidth) || !Number.isFinite(eraserRadius)) return false;
+  const threshold = Math.max(0, eraserRadius) + Math.max(0, strokeWidth) / 2;
+  const limit = threshold * threshold + 1e-9;
+  const first = points[0] as ScreenPoint;
+  if (!finitePoint(first)) return false;
+  if (points.length === 1) {
+    return pointToSegmentDistanceSquared(first, eraserFrom, eraserTo) <= limit;
+  }
+  let previous = first;
+  for (let index = 1; index < points.length; index += 1) {
+    const current = points[index] as ScreenPoint;
+    if (!finitePoint(current)) return false;
+    if (segmentToSegmentDistanceSquared(previous, current, eraserFrom, eraserTo) <= limit) return true;
+    previous = current;
+  }
+  return false;
 }

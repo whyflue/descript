@@ -64,7 +64,12 @@ unit tests plus the Extension Development Host.
    mouse button across several lines and release. The status shows `Anchored to
    line N` while drawing; after release the stroke is saved immediately to
    `sample/.descript/annotations/src/checkout.ts.json` (three annotations now).
-5. Toggle drawing off (button again, `Ctrl+Alt+D`, or `Esc`), then verify the
+5. With drawing mode still on, the floating palette appears on the right. Choose
+   **Eraser**, touch the new stroke, and release: the whole touched stroke is
+   deleted and its JSON entry disappears (back to two seeded annotations). Start
+   another eraser touch and press `Esc` to verify that cancelling clears the preview
+   without deleting. Choose **Pen** to draw again.
+6. Toggle drawing off (button again, `Ctrl+Alt+D`, or `Esc`), then verify the
    behaviors below.
 
 There is also **Run Descript Extension (no sample workspace)** if you want to
@@ -100,17 +105,24 @@ Run `npm run compile` once before launching this way so `dist/` is current.
 2. **Monaco rendering and workers:** line numbers and TypeScript highlighting are
    visible; typing produces no Monaco "falling back to main thread" warning in
    webview devtools. Worker requests for `dist/workers/*.js` succeed.
-3. **Drawing and autosave:** draw a stroke starting on one line and ending several
-   lines lower. The live stroke follows the pointer, remains visible after
-   release, and a new entry appears in `.descript/annotations/src/checkout.ts.json`
-   with normalized anchor text/fingerprint/context and relative `x`/`y` points.
-   Press `Esc` mid-gesture or disable drawing to cancel an active live stroke.
-4. **Geometry follows code:** scroll the editor, resize the panel, change
-   `editor.fontSize` / `editor.lineHeight` (settings apply live), toggle word wrap
-   if desired, and insert/delete lines above line 34. The seeded frame must move
-   with line 34, not stay at fixed viewport coordinates. Stored JSON points must
-   not change when scrolling/resizing/font changes, only anchor positions after
-   edits.
+3. **Drawing, eraser, and autosave:** draw a stroke starting on one line and
+   ending several lines lower. The live stroke follows the pointer, remains
+   visible after release, and a new entry appears in
+   `.descript/annotations/src/checkout.ts.json` with normalized anchor
+   text/fingerprint/context and relative `x`/`y` points. Press `Esc` mid-gesture
+   or disable drawing to cancel an active live stroke. Then draw two short strokes,
+   switch the floating right-side palette to **Eraser**, and touch both in one
+   drag: both preview as removed, disappear on release, and are removed from JSON
+   in one save. Verify a fast drag across a stroke cannot skip it and that hidden
+   orphaned annotations are not affected. Pressing `Esc` during an eraser preview
+   leaves the strokes intact; leaving drawing mode hides the palette and resets the
+   tool to Pen.
+4. **Geometry and editor settings follow code:** scroll the editor, resize the
+   panel, change `editor.fontSize` / `editor.lineHeight` (settings apply live),
+   toggle word wrap if desired, and insert/delete lines above line 34. The seeded
+   frame must move with line 34, not stay at fixed viewport coordinates. Stored JSON
+   points must not change when scrolling/resizing/font changes, only anchor
+   positions after edits.
 5. **Edit synchronization:** with drawing off, type in Monaco. The tab gets a dirty
    dot; press `Ctrl+S` (handled in the webview and via the `descript.save`
    keybinding) and verify the file on disk changes. Edit the same file on disk or
@@ -129,16 +141,33 @@ Run `npm run compile` once before launching this way so `dist/` is current.
    editor should open with an empty overlay. A backup must also be created if the
    file is corrupted externally while the editor is open and then a stroke is
    drawn (the old corrupt file is preserved before the new valid write).
-8. **Themes and settings:** switch VS Code between dark, light, high-contrast, and
-   high-contrast-light themes; Monaco colors and toolbar update. Change
-   `descript.defaultStrokeColor` and `descript.defaultStrokeWidth` (sample sets
-   `#8B5CF6` and `2`); new strokes use the new values while existing strokes keep
-   their stored style.
-9. **Empty state:** close the tab, remove or empty
+8. **Full theme synchronization:** switch VS Code between built-in Light Modern,
+   Dark Modern, high-contrast themes, and a custom JSON theme that uses `include`
+   chains. Without reopening the tab, verify editor background/foreground, line
+   numbers, active-line colors, widgets, toolbar/palette colors, and syntax token
+   colors (keywords, strings, numbers, comments, including italic/bold styles)
+   follow the standard text editor. Add `workbench.colorCustomizations` (for
+   example `editor.background`) and `editor.tokenColorCustomizations` (named
+   categories and/or `textMateRules`, global and `[Theme Name]` scoped) and verify
+   they apply live. `.tmTheme` XML token files are not parsed; JSON theme/workbench
+   colors still apply while Monaco base tokens remain.
+9. **Full editor settings synchronization:** change `editor.fontSize`,
+   `editor.fontFamily`, `editor.fontLigatures`, `editor.lineHeight`, `editor.tabSize`,
+   `editor.insertSpaces`, `editor.wordWrap`/`editor.wordWrapColumn`,
+   `editor.minimap.enabled`, `editor.cursorBlinking` (e.g. `expand` -> `solid`),
+   `editor.renderWhitespace`, `editor.guides.bracketPairs`,
+   `editor.bracketPairColorization.enabled`, `editor.scrollbar.*`,
+   `editor.suggest.*`, and a language override such as
+   `"[typescript]": { "editor.fontSize": 22 }`. Open editors update live without
+   reload; text layout, cursor behavior, minimap, wrapping, and model tab/space
+   settings match the values. Change `descript.defaultStrokeColor` and
+   `descript.defaultStrokeWidth` (sample sets `#8B5CF6` and `2`); new strokes use
+   the new values while existing strokes keep their stored style.
+10. **Empty state:** close the tab, remove or empty
    `.descript/annotations/src/checkout.ts.json` (`"annotations": []` is also valid),
    and reopen. The overlay is empty with no orphan badge. Saving zero annotations
    removes the per-file entry and prunes empty `.descript/` directories.
-10. **Output channel:** open the **Descript** output channel for host logs,
+11. **Output channel:** open the **Descript** output channel for host logs,
     warnings, and errors. Check **Developer: Open Webview Developer Tools** (from
     the Extension Development Host command palette) for webview/worker console
     errors.
@@ -168,9 +197,9 @@ git restore sample
 npm test
 ```
 
-Expected: **61 passing** (60 unit test cases across the seven `*.test.ts` files
-plus the empty `test/helpers.js` file, which Node's test runner discovers as an
-empty passing test file; that is normal). Tests run with Node's built-in test
+Expected: **73 passing entries** (72 unit test cases across the eight `*.test.ts`
+files plus the empty `test/helpers.js` file, which Node's test runner discovers as
+an empty passing test file; that is normal). Tests run with Node's built-in test
 runner against plain Node builds of `src/models`, `src/shared`, `src/core`,
 `src/storage`, and `test` emitted to `.test-out/` by `tsconfig.test.json`.
 
@@ -185,15 +214,16 @@ node --test --test-name-pattern "corruption" .test-out/test/storage.test.js
 | Test file | Cases | Focus |
 | --- | --- | --- |
 | `test/anchoring.test.ts` | 16 | Anchor capture/normalization/fingerprint/context, deterministic shifts, edits below, small edits/rewrites/line deletions -> orphans with reasons, duplicate-line disambiguation, fuzzy moves, pure shifts at line boundaries, load-time reconciliation and recovery. |
-| `test/geometry.test.ts` | 7 | Unit conversion, scaling with font metrics, SVG path smoothing for 0/1/2/many points, coordinate rounding. |
+| `test/geometry.test.ts` | 9 | Unit conversion, scaling with font metrics, SVG path smoothing for 0/1/2/many points, coordinate rounding, point/segment distance helpers, and eraser whole-stroke hit testing within the footprint. |
 | `test/languages.test.ts` | 2 | VS Code -> Monaco language mapping/aliases and plaintext fallback. |
 | `test/textDiff.test.ts` | 9 | Single-range UTF-16 diffs, surrogate pair safety, `rebaseText` for same-position insertions, disjoint before/after edits, overlapping replacements, insertion inside replacement, and unchanged fast paths. |
+| `test/theme.test.ts` | 9 | JSONC parsing (comments/trailing commas/BOM/string awareness), color normalization, theme metadata and tokenColors references, include cascade merging, scoped color customizations, TextMate-to-Monaco token mapping and fallback, preserving Monaco base rules for unresolved themes, global/scoped token customizations. |
 | `test/storage.test.ts` | 15 | Path safety/encoding/collision-free reserved names, readable route round-trips, reads create nothing, zero-annotation pruning, corrupt backups, serialized/atomic writes, write-time corruption after load/save including removal, invalid data rejected before touching files, workspace escape rejection. |
-| `test/validation.test.ts` | 8 | Anchor/annotation/payload validation, style clamping, schema version and path checks, `parseWebviewMessage` trust-boundary validation. |
-| `test/html.test.ts` | 3 | HTML shell escaping, CSP nonce/`cspSource`/`blob:` worker directives, Monaco worker bootstrap and `importScripts` fallback. |
+| `test/validation.test.ts` | 9 | Anchor/annotation/payload validation, style clamping, schema version and path checks, `parseWebviewMessage` trust-boundary validation including freehand and `deleteAnnotations`, default stroke setting sanitization. |
+| `test/html.test.ts` | 3 | HTML shell escaping, CSP nonce/`cspSource`/`blob:` worker directives, Monaco worker bootstrap and `importScripts` fallback, drawing toolbar/palette markup. |
 
-`npm run check-types` typechecks `src/**`; `test/compile` (part of `npm test`)
-typechecks `test/**` too.
+`npm run check-types` typechecks `src/**`; `npm run test:compile` (part of
+`npm test`) typechecks `test/**` too.
 
 ### Browser harness vs. real VS Code
 
@@ -229,6 +259,16 @@ Extension Development Host or installed VSIX. Common failure modes:
   `DescriptEditorProvider`/`src/webview/main.ts`, and add validation tests. The
   host validates every annotation document again through
   `validateAnnotationDocument()`.
+- **Whole-stroke eraser invariants:** hit testing projects visible strokes into
+  viewport CSS pixels and tests pointer segments/click points with
+  `ERASER_RADIUS` (12 px) plus half stroke width; touching any part removes the
+  whole stroke. Hidden orphaned annotations and already pending deletions are not
+  targets. Completed gestures send one batched `deleteAnnotations`; optimistic
+  preview/pending state must stay separate from authoritative annotations; cancel
+  (pointer cancel, lost capture, `Esc`, disabling drawing, disposal) clears the
+  preview without deleting. Host deletion persists atomically and restores
+  removed entries into the *current* array on storage failure, then acknowledges
+  and notifies the webview so strokes reappear.
 - **Storage invariants:** reading creates nothing; saving zero annotations removes
   the per-file entry and prunes empty dirs; corrupt/invalid JSON is always moved
   to `*.corrupt-*` before overwrite/removal, including corruption discovered
@@ -244,7 +284,23 @@ Extension Development Host or installed VSIX. Common failure modes:
 - **Geometry invariants:** store points in character cells/line heights relative
   to the anchor line; render with `getTopForLineNumber`/layout/font metrics and
   locate gestures with `getTargetAtClientPoint` (or vertical geometry fallback).
-  Do not bake screen pixel coordinates into stored annotations.
+  Do not bake screen pixel coordinates into stored annotations. Eraser radius is
+  a viewport-space check over projected points and never writes geometry.
+- **Settings and theme sync invariants:** read standard `editor.*` options per
+  document/language via `workspace.getConfiguration('editor', { uri, languageId })`
+  (including flattened nested settings and `[language]` overrides); keep
+  `EditorOptions` serializable with Monaco option names and update model options
+  (`tabSize`, `insertSpaces`, `trimAutoWhitespace`, `bracketColorizationOptions`)
+  live. Extension settings remain only `descript.defaultStrokeColor` and
+  `descript.defaultStrokeWidth`. Resolve active color theme JSON/JSONC files,
+  include chains, `workbench.colorCustomizations`, and
+  `editor.tokenColorCustomizations` in `editorTheme.ts` / `core/theme.ts`; keep
+  `MONACO_THEME_COLOR_BINDINGS` limited to registered Monaco color ids. CSS
+  variables win once injected, with retries/mutation observation for late
+  injection. For unresolved themes or `.tmTheme` XML token files, pass
+  `includeTokenRules: false` so Monaco base token rules remain; Monarch token
+  mapping is an approximation. Verify meaningful theme/settings changes in a real
+  Extension Development Host, not only a browser harness.
 - **CSP/worker bootstrap changes** must update `src/webview/html.ts`,
   `src/webview/workers/*`, `esbuild.mjs`, and `test/html.test.ts`, then be
   re-verified in a real Extension Development Host.
@@ -273,13 +329,27 @@ Extension Development Host or installed VSIX. Common failure modes:
 
 ### Adding a setting
 
+For an **extension setting**:
+
 1. Add the property to `contributes.configuration` in `package.json` with type,
    default, and bounds.
 2. Read and clamp/sanitize it in `src/editors/editorSettings.ts`.
 3. Add it to `EditorSettings` in `src/shared/protocol.ts`, apply it in
    `src/webview/editor/monacoEditor.ts` (or `main.ts`/drawing), and handle live
    `settingsChanged` updates.
-4. Document it in `README.md`; add tests if the sanitization is non-trivial.
+4. Document it in the READMEs; add tests if the sanitization is non-trivial.
+
+For a standard **`editor.*` option** mirrored to Monaco:
+
+1. Add a serializable field using Monaco's option name to `EditorOptions` in
+   `src/shared/editorOptions.ts`.
+2. Read/sanitize the effective value in `readEditorOptions` in
+   `src/editors/editorSettings.ts` (nested keys and language overrides are
+   resolved by `getConfiguration('editor', { uri, languageId })`).
+3. Apply it directly through `settings.editor` in `MonacoEditorHost`, or update
+   the Monaco model when the option is model-scoped; verify live `settingsChanged`.
+4. Extend the smoke checklist/unit tests where behavior is non-trivial; verify in
+   the real Extension Development Host.
 
 ## Packaging
 
@@ -317,6 +387,11 @@ See [`PUBLISHING.md`](PUBLISHING.md) for the Marketplace release checklist.
 | "Descript needs a workspace folder" page | The file is outside a workspace folder, untitled, or uses a non-`file` scheme. Open a local folder and a file inside it, or use **Reopen Editor With...** -> **Text Editor**. |
 | Supported file opens in normal VS Code editor | Use **Reopen Editor With...** -> **Descript Editor**, or check `workbench.editorAssociations` in settings. |
 | Drawing does nothing | Ensure drawing mode is on (**Draw** active / `aria-pressed="true"`). Use primary (left) mouse button. `Esc` or toggling off cancels an active gesture. Check that pointer events reach the SVG overlay. |
+| Eraser doesn't remove a stroke / tool is Pen | Ensure drawing mode is on, choose **Eraser** in the floating right-side palette (leaving and re-entering drawing mode resets to Pen), and touch the stroke within the footprint (12 px radius + half stroke width). Orphaned strokes are hidden and intentionally not erasable. Releasing after a preview deletes every marked stroke; `Esc`, pointer cancel, or toggling drawing off cancels without deleting. |
+| Erased strokes reappear after release | Deletion persistence failed and was rolled back. Check the **Descript** output channel for the storage error and error notice; make sure the workspace `.descript/annotations/` is writable. |
+| Syntax colors stay default/monochrome on a custom theme | `.tmTheme` XML token files are not parsed; JSON workbench colors still apply and Monaco base token rules remain. Use a JSON theme with `tokenColors`/include chain or `editor.tokenColorCustomizations`. Otherwise verify the active `workbench.colorTheme` resolves to a contribution, and check the **Descript** output channel. |
+| Theme colors do not match the standard editor | Theme-file colors are the immediate fallback and live `--vscode-*` CSS variables win once VS Code injects them; wait for the refresh timers/`MutationObserver` or reopen the tab. Ensure host and webview were rebuilt (`npm run compile`) after theme code changes; only registered Monaco color IDs are mapped. Token colors are approximate because standalone Monaco uses Monarch tokenizers. |
+| Editor `fontSize`/wrap/minimap/etc. don't update | These come from standard `editor.*` settings (including language overrides such as `[typescript]`), not `descript.*`. Verify the setting applies to the document language, keep the value within VS Code/Monaco bounds, rebuild after settings changes, and check `settingsChanged` in webview devtools. VS Code-only features (format-on-save, other extensions' contributions) are not available in standalone Monaco. |
 | Typed characters lost during external edit/resync? | This is a correctness bug: local edits should be rebased by `rebaseText`. Reproduce with `test/textDiff.test.ts` and the `DocumentSync` flow; ensure `baseVersion`/resync handling was not bypassed. |
 | Stroke doesn't follow scrolling/edit | Stored points must stay in relative units; overlay listens to scroll/layout/configuration/model changes and renders from `getAnchorOrigin`. Check that annotation `anchor.line` is being reconciled and `annotationsUpdated` is sent. |
 | Stroke hidden and badge says orphaned | Intentional when the anchor line was deleted or substantially rewritten. Undo the edit or restore the line to recover; otherwise inspect JSON and manage manually. |

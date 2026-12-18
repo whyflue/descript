@@ -7,6 +7,7 @@ import type {
 } from '../shared/protocol';
 import { DrawingOverlay, type PendingStroke } from './drawing/overlay';
 import { FreehandController, type CompletedStroke } from './drawing/freehand';
+import { EraserController } from './drawing/eraser';
 import { MonacoEditorHost } from './editor/monacoEditor';
 import { DocumentSync } from './sync/documentSync';
 import { getVsCodeApi } from './vscodeApi';
@@ -28,14 +29,21 @@ const overlaySvg = requiredElement<SVGSVGElement>('drawing-overlay');
 const loadingElement = requiredElement<HTMLDivElement>('loading');
 const drawToggle = requiredElement<HTMLButtonElement>('draw-toggle');
 const drawToggleLabel = requiredElement<HTMLSpanElement>('draw-toggle-label');
+const drawTools = requiredElement<HTMLDivElement>('draw-tools');
+const toolPen = requiredElement<HTMLButtonElement>('tool-pen');
+const toolEraser = requiredElement<HTMLButtonElement>('tool-eraser');
+const eraserCursor = requiredElement<HTMLDivElement>('eraser-cursor');
 const statusText = requiredElement<HTMLSpanElement>('status-text');
 const orphanBadge = requiredElement<HTMLSpanElement>('orphan-badge');
 const noticeElement = requiredElement<HTMLDivElement>('notice');
+
+type DrawingTool = 'pen' | 'eraser';
 
 let host: MonacoEditorHost | undefined;
 let sync: DocumentSync | undefined;
 let overlay: DrawingOverlay | undefined;
 let freehand: FreehandController | undefined;
+let eraser: EraserController | undefined;
 let resizeObserver: ResizeObserver | undefined;
 
 let initialized = false;
@@ -43,7 +51,11 @@ let sessionId = '';
 let settings: EditorSettings | undefined;
 let annotations: Annotation[] = [];
 const pendingStrokes = new Map<string, PendingStroke>();
+const pendingErasePreview = new Set<string>();
+const pendingDeleteIds = new Set<string>();
+const pendingDeletions = new Map<string, Set<string>>();
 let drawingEnabled = false;
+let activeTool: DrawingTool = 'pen';
 let noticeTimer: number | undefined;
 
 function setStatus(text: string): void {
@@ -78,15 +90,56 @@ function showNotice(level: 'info' | 'warning' | 'error', message: string): void 
   );
 }
 
+function visibleAnnotations(): Annotation[] {
+  if (pendingErasePreview.size === 0 && pendingDeleteIds.size === 0) return annotations;
+  return annotations.filter((annotation) => !pendingErasePreview.has(annotation.id) && !pendingDeleteIds.has(annotation.id));
+}
+
+function idleStatus(): string {
+  if (!drawingEnabled) return 'Freehand';
+  return activeTool === 'eraser'
+    ? 'Eraser — touch a stroke to delete it'
+    : 'Drawing mode — start a stroke on any line';
+}
+
+function applyToolState(): void {
+  const penActive = drawingEnabled && activeTool === 'pen';
+  const eraserActive = drawingEnabled && activeTool === 'eraser';
+  freehand?.setEnabled(penActive);
+  eraser?.setEnabled(eraserActive);
+  overlaySvg.classList.toggle('is-drawing', drawingEnabled);
+  overlaySvg.classList.toggle('is-erasing', eraserActive);
+  document.body.dataset.tool = drawingEnabled ? activeTool : 'none';
+  toolPen.setAttribute('aria-pressed', penActive ? 'true' : 'false');
+  toolEraser.setAttribute('aria-pressed', eraserActive ? 'true' : 'false');
+  if (!eraserActive) eraserCursor.hidden = true;
+}
+
+function setActiveTool(tool: DrawingTool): void {
+  if (!drawingEnabled || activeTool === tool) return;
+  activeTool = tool;
+  applyToolState();
+  setStatus(idleStatus());
+}
+
+function updateEraserCursor(event: PointerEvent): void {
+  if (!drawingEnabled || activeTool !== 'eraser') return;
+  const rect = editorShell.getBoundingClientRect();
+  eraserCursor.hidden = false;
+  eraserCursor.style.left = `${event.clientX - rect.left}px`;
+  eraserCursor.style.top = `${event.clientY - rect.top}px`;
+}
+
 function setDrawingMode(enabled: boolean, focusEditor = true): void {
   drawingEnabled = enabled;
-  if (!freehand) return;
-  freehand.setEnabled(enabled);
+  if (!enabled) activeTool = 'pen';
   drawToggle.setAttribute('aria-pressed', enabled ? 'true' : 'false');
   drawToggle.classList.toggle('is-active', enabled);
   document.body.dataset.drawing = enabled ? 'true' : 'false';
+  drawTools.hidden = !enabled;
+  applyToolState();
   if (enabled) {
-    setStatus('Drawing mode — start a stroke on any line');
+    setStatus(idleStatus());
     if (focusEditor) host?.focus();
   } else {
     setStatus('Freehand');
@@ -95,16 +148,33 @@ function setDrawingMode(enabled: boolean, focusEditor = true): void {
 
 function refreshAnnotations(next: Annotation[]): void {
   annotations = next;
-  document.body.dataset.annotationCount = String(annotations.length);
+  document.body.dataset.annotationCount = String(visibleAnnotations().length);
   overlay?.scheduleRender();
 }
 
-function createStrokeId(): string {
-  return `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+function createMessageId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function eraseAnnotations(ids: readonly string[]): void {
+  pendingErasePreview.clear();
+  const knownIds = new Set(annotations.map((annotation) => annotation.id));
+  const targets = ids.filter((id) => knownIds.has(id) && !pendingDeleteIds.has(id));
+  if (targets.length === 0) {
+    overlay?.scheduleRender();
+    setStatus(idleStatus());
+    return;
+  }
+  const deletionId = createMessageId('d');
+  pendingDeletions.set(deletionId, new Set(targets));
+  for (const id of targets) pendingDeleteIds.add(id);
+  overlay?.scheduleRender();
+  setStatus(idleStatus());
+  post({ type: 'deleteAnnotations', deletionId, ids: targets });
 }
 
 function onStrokeComplete(stroke: CompletedStroke): void {
-  const strokeId = createStrokeId();
+  const strokeId = createMessageId('s');
   const pending: PendingStroke = {
     id: strokeId,
     anchorLine: stroke.anchorLine,
@@ -146,7 +216,7 @@ function initialize(message: InitMessage): void {
     sync = new DocumentSync(host, post, message.sessionId, message.version, message.text);
 
     overlay = new DrawingOverlay(overlaySvg, host, {
-      getAnnotations: () => annotations,
+      getAnnotations: () => visibleAnnotations(),
       getPendingStrokes: () => [...pendingStrokes.values()],
       onOrphanedCountChanged: (count) => updateOrphanBadge(count),
     });
@@ -160,18 +230,46 @@ function initialize(message: InitMessage): void {
       onAnchorChange: (line) => {
         if (line !== null) {
           setStatus(`Anchored to line ${line} — release to save`);
-        } else if (drawingEnabled) {
-          setStatus('Drawing mode — start a stroke on any line');
         } else {
-          setStatus('Freehand');
+          setStatus(idleStatus());
         }
       },
       onComplete: onStrokeComplete,
     });
 
+    eraser = new EraserController(overlaySvg, overlay, {
+      getTargets: () =>
+        annotations
+          .filter((annotation) => !annotation.anchor.orphaned && !pendingDeleteIds.has(annotation.id))
+          .map((annotation) => ({
+            id: annotation.id,
+            anchorLine: annotation.anchor.line,
+            points: annotation.points,
+            strokeWidth: annotation.style.strokeWidth,
+          })),
+      onPreview: (ids) => {
+        pendingErasePreview.clear();
+        for (const id of ids) pendingErasePreview.add(id);
+        document.body.dataset.erasing = String(ids.size);
+        overlay?.scheduleRender();
+        if (ids.size > 0) {
+          setStatus(ids.size === 1 ? '1 stroke marked — release to delete' : `${ids.size} strokes marked — release to delete`);
+        } else {
+          setStatus(idleStatus());
+        }
+      },
+      onComplete: (ids) => eraseAnnotations(ids),
+    });
+
     resizeObserver = new ResizeObserver(() => overlay?.scheduleRender());
     resizeObserver.observe(editorShell);
     window.addEventListener('resize', () => overlay?.scheduleRender());
+
+    overlaySvg.addEventListener('pointermove', updateEraserCursor);
+    overlaySvg.addEventListener('pointerdown', updateEraserCursor);
+    overlaySvg.addEventListener('pointerleave', () => {
+      eraserCursor.hidden = true;
+    });
 
     drawToggle.disabled = false;
     drawToggleLabel.textContent = 'Draw';
@@ -210,6 +308,13 @@ window.addEventListener('message', (event: MessageEvent) => {
       break;
     case 'annotationsUpdated':
       if (message.acknowledgedStrokeId) pendingStrokes.delete(message.acknowledgedStrokeId);
+      if (message.acknowledgedDeletionId) {
+        const batch = pendingDeletions.get(message.acknowledgedDeletionId);
+        if (batch) {
+          pendingDeletions.delete(message.acknowledgedDeletionId);
+          for (const id of batch) pendingDeleteIds.delete(id);
+        }
+      }
       refreshAnnotations(message.annotations);
       break;
     case 'annotationFailed':
@@ -256,6 +361,16 @@ window.addEventListener(
 drawToggle.addEventListener('click', () => {
   setDrawingMode(!drawingEnabled);
   if (drawingEnabled) host?.focus();
+});
+
+toolPen.addEventListener('click', () => {
+  setActiveTool('pen');
+  host?.focus();
+});
+
+toolEraser.addEventListener('click', () => {
+  setActiveTool('eraser');
+  host?.focus();
 });
 
 setStatus('Loading…');

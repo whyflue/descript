@@ -82,7 +82,7 @@ icons not needed at runtime, and `*.vsix`/`*.log`.
 
 Run from a clean checkout with Node 20+ and `npm ci` (or `npm install`):
 
-- [ ] `npm test` - 61 passing tests (60 unit test cases + empty helpers file).
+- [ ] `npm test` - 73 passing entries (72 unit test cases + empty helpers file).
 - [ ] `npm run check-types` - clean.
 - [ ] `npm run compile` - extension host, webview JS/CSS, and five Monaco workers
       built into `dist/` including `dist/workers/`.
@@ -94,8 +94,12 @@ Run from a clean checkout with Node 20+ and `npm ci` (or `npm install`):
         worker errors or fallback warnings in webview devtools; `dist/workers/*.js`
         requests succeed under real VS Code webview CSP.
   - [ ] **Draw** / `Ctrl+Alt+D` enters drawing mode; left-drag draws a live smooth
-        stroke; release saves it to `.descript/annotations/src/checkout.ts.json`;
-        `Esc` cancels an active stroke/drawing mode.
+        stroke; release saves it to `.descript/annotations/src/checkout.ts.json`.
+        The floating right-side Pen/Eraser palette appears; eraser touch previews
+        and deletes every touched visible stroke as a whole on release (one save),
+        hidden orphaned strokes are skipped, and `Esc` cancels an active
+        stroke/eraser preview and leaves drawing mode (palette hides, tool resets
+        to Pen).
   - [ ] Stored stroke points are relative units (`x` char cells, `y` line heights),
         not screen pixels, and the stroke follows its anchor line on scroll,
         resize, `editor.fontSize` / `editor.lineHeight` change, and edits above it.
@@ -115,9 +119,17 @@ Run from a clean checkout with Node 20+ and `npm ci` (or `npm install`):
         file is backed up before the valid write.
   - [ ] Removing/emptying annotations yields an empty overlay; saving zero
         annotations removes the JSON entry and prunes empty `.descript/` dirs.
-  - [ ] Light, dark, high-contrast, and high-contrast-light themes update Monaco
-        colors/toolbar; `descript.defaultStrokeColor` and
-        `descript.defaultStrokeWidth` changes apply to new strokes.
+  - [ ] Switching built-in Light/Dark/High Contrast and custom JSON themes
+        (including `include` chains) updates editor/background/line/token/widget/
+        toolbar/palette colors live; `workbench.colorCustomizations` and
+        `editor.tokenColorCustomizations` (global and `[Theme Name]` scoped) apply
+        live. `.tmTheme` XML token files are not parsed and keep Monaco base token
+        rules while JSON workbench colors still apply.
+  - [ ] Changing standard `editor.*` settings — including nested options, model
+        options (`tabSize`, `insertSpaces`), `minimap.enabled`, word wrap,
+        `cursorBlinking`, and `[typescript]` overrides — updates the open editor
+        live; `descript.defaultStrokeColor` and `descript.defaultStrokeWidth`
+        changes apply to new strokes.
   - [ ] No unexpected warnings/errors in **Descript** output channel or **Developer:
         Open Webview Developer Tools**.
 - [ ] Verify `package.json` metadata (`publisher`, `version`, `repository`,
@@ -156,8 +168,9 @@ code --install-extension descript-0.2.0.vsix
 ```
 
 Open a new VS Code window with `sample/` or another local folder (or worktree copy
-of it), repeat the key smoke checks above (default open, workers, draw/autosave,
-edit sync, orphan + undo recovery, corrupt backup), then uninstall:
+of it), repeat the key smoke checks above (default open, workers, draw/erase and
+autosave, edit sync, orphan + undo recovery, corrupt backup, full theme and
+editor settings sync), then uninstall:
 
 ```bash
 code --uninstall-extension descript-labs.descript
@@ -263,8 +276,8 @@ can trigger the release environment.
 
 ```text
 [ ] Version bumped in package.json + CHANGELOG entry dated
-[ ] npm ci && npm test (61) && npm run check-types && npm run compile
-[ ] Manual Extension Development Host smoke pass (workers, draw, sync, orphan, corruption)
+[ ] npm ci && npm test (73 entries / 72 unit cases) && npm run check-types && npm run compile
+[ ] Manual Extension Development Host smoke pass (workers, draw/erase, sync, orphan, corruption, themes/settings)
 [ ] package.json metadata (publisher, repository, bugs, icon, version) confirmed
 [ ] npm run package && npx vsce package --no-dependencies (Node 20+)
 [ ] npx vsce ls --no-dependencies inspected (dist/workers present, no source/docs/tests)

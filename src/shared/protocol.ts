@@ -1,28 +1,25 @@
 import {
+  MAX_ANNOTATIONS_PER_FILE,
   MAX_POINTS_PER_STROKE,
   type Annotation,
   type StrokePoint,
   type StrokeStyle,
 } from '../models/Annotation';
+import type { EditorTheme, ThemeKind } from '../core/theme';
+import type { EditorOptions } from './editorOptions';
 import { validateStrokePoint, validateStrokeStyle } from './validation';
+
+export type { EditorTheme, ThemeKind, ThemeTokenRule } from '../core/theme';
+export type { EditorOptions } from './editorOptions';
+export type { WordWrapMode } from './editorOptions';
 
 export const MAX_DOCUMENT_TEXT_LENGTH = 20_000_000;
 
-export type ThemeKind = 'light' | 'dark' | 'high-contrast' | 'high-contrast-light';
-export type WordWrapMode = 'off' | 'on' | 'wordWrapColumn' | 'bounded';
 export type EolString = '\n' | '\r\n';
 
 export interface EditorSettings {
-  fontFamily: string;
-  fontSize: number;
-  lineHeight: number;
-  tabSize: number;
-  insertSpaces: boolean;
-  fontLigatures: boolean;
-  wordWrap: WordWrapMode;
-  wordWrapColumn: number;
-  minimap: boolean;
-  scrollBeyondLastLine: boolean;
+  /** All VS Code `editor.*` options supported by standalone Monaco. */
+  editor: EditorOptions;
   defaultStrokeColor: string;
   defaultStrokeWidth: number;
 }
@@ -40,6 +37,7 @@ export type WebviewToHostMessage =
       points: StrokePoint[];
       style: StrokeStyle;
     }
+  | { type: 'deleteAnnotations'; deletionId: string; ids: string[] }
   | { type: 'fatal'; message: string };
 
 /** Messages sent by the extension host to the webview. */
@@ -55,16 +53,21 @@ export type HostToWebviewMessage =
       eol: EolString;
       annotations: Annotation[];
       settings: EditorSettings;
-      theme: ThemeKind;
+      theme: EditorTheme;
     }
   | { type: 'documentChanged'; version: number; text: string; eol: EolString; originSessionId?: string }
   | { type: 'editAck'; requestId: number; version: number }
   | { type: 'resync'; requestId?: number; version: number; text: string; eol: EolString }
-  | { type: 'annotationsUpdated'; annotations: Annotation[]; acknowledgedStrokeId?: string }
+  | {
+      type: 'annotationsUpdated';
+      annotations: Annotation[];
+      acknowledgedStrokeId?: string;
+      acknowledgedDeletionId?: string;
+    }
   | { type: 'annotationFailed'; strokeId: string; message: string }
   | { type: 'command'; command: 'toggleDrawingMode' }
   | { type: 'settingsChanged'; settings: EditorSettings }
-  | { type: 'themeChanged'; theme: ThemeKind }
+  | { type: 'themeChanged'; theme: EditorTheme }
   | { type: 'notice'; level: 'info' | 'warning' | 'error'; message: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -133,6 +136,23 @@ export function parseWebviewMessage(raw: unknown): WebviewToHostMessage | undefi
         points,
         style,
       };
+    }
+
+    case 'deleteAnnotations': {
+      if (typeof raw.deletionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(raw.deletionId)) return undefined;
+      if (!Array.isArray(raw.ids) || raw.ids.length === 0 || raw.ids.length > MAX_ANNOTATIONS_PER_FILE) {
+        return undefined;
+      }
+      const ids: string[] = [];
+      const seen = new Set<string>();
+      for (const value of raw.ids) {
+        if (typeof value !== 'string' || value.length === 0 || value.length > 128) return undefined;
+        if (seen.has(value)) continue;
+        seen.add(value);
+        ids.push(value);
+      }
+      if (ids.length === 0) return undefined;
+      return { type: 'deleteAnnotations', deletionId: raw.deletionId, ids };
     }
 
     default:

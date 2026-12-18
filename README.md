@@ -19,8 +19,10 @@ pushes external document changes back into Monaco. Annotations live separately i
 ![Descript Editor showing a freehand stroke anchored around lines 34-41 of a TypeScript checkout pipeline, with one orphaned annotation preserved in the toolbar](media/screenshot.png)
 
 > **v0.2.0 is an architecture-first MVP.** It intentionally narrows the product to
-> code editing plus anchored freehand drawing. The richer v0.1.0 canvas tools were
-> removed rather than ported onto the new architecture; see [Limitations](#limitations).
+> code editing, anchored freehand drawing with a whole-stroke eraser, and live
+> synchronization of VS Code themes and editor settings. The richer v0.1.0 canvas
+> tools were removed rather than ported onto the new architecture; see
+> [Limitations](#limitations).
 
 ## What works
 
@@ -37,6 +39,13 @@ pushes external document changes back into Monaco. Annotations live separately i
   `Ctrl+Alt+D` / `Cmd+Alt+D`, then press and drag with the left mouse button. The
   live stroke follows the pointer across lines; releasing finishes it and saves
   immediately.
+- **Whole-stroke eraser.** While drawing mode is on, a floating palette on the right
+  switches between **Pen** and **Eraser**. Touch any visible stroke with the eraser
+  to mark it and preview its removal; release to delete the whole touched stroke
+  (all strokes touched during the gesture are deleted). Each completed erase is
+  persisted in one batched atomic save, with rollback on storage failure. Hidden
+  orphaned annotations are not eraser targets. Pressing `Esc` or cancelling the
+  pointer gesture clears the preview without deleting anything.
 - **Anchors attached to the starting line.** A stroke can travel many lines below
   or above where it started and still remain attached to its anchor line. Anchor
   data includes the 1-based line and 0-based column, whitespace-normalized line
@@ -54,18 +63,32 @@ pushes external document changes back into Monaco. Annotations live separately i
   edits above the anchor never leave strokes at stale screen coordinates.
 - **Annotations stored outside source files.** Per-file JSON lives at
   `.descript/annotations/<encoded workspace-relative path>.json`. Autosave runs
-  after every stroke, an empty overlay is shown when no annotations exist, and
-  saving zero annotations removes the entry and prunes empty directories.
+  after every stroke and every completed erase, an empty overlay is shown when no
+  annotations exist, and saving zero annotations removes the entry and prunes
+  empty directories.
 - **Safe persistence.** Reads create nothing. Invalid or corrupt JSON is moved to
   a `.corrupt-<timestamp>` backup before anything is overwritten or removed, both
   on load and when detected before a write. Writes use a temporary file plus
   rename, serialized per annotation file, and loaded/written data is re-validated.
-- **Minimal, theme-aware UI.** A single toolbar row contains the brand badge,
-  orphan count, status text, and **Draw** toggle. Colors come from live VS Code
-  theme CSS variables for light, dark, high-contrast, and high-contrast-light
-  themes. Editor settings such as font family, font size, line height, ligatures,
-  tab size, word wrap, minimap, and scroll-beyond-last-line are inherited from
-  VS Code.
+- **Editor settings synchronized with VS Code.** The editor mirrors the active
+  values of the `editor.*` settings that standalone Monaco supports — including
+  flattened nested options and language-specific `[language]` overrides — and
+  applies changes live while the tab is open. This covers typography, indentation,
+  wrapping, cursor, minimap, folding, guides, bracket colorization, scrollbars,
+  sticky scroll, padding, selection/occurrences, suggestions, hover, inlay hints,
+  find, accessibility, auto-closing, Unicode highlighting, and more. Only
+  `descript.defaultStrokeColor` and `descript.defaultStrokeWidth` are extension
+  settings.
+- **Color themes synchronized with VS Code.** The active VS Code color theme is
+  resolved into Monaco workbench colors and syntax token rules, including custom JSON
+  theme files, `include` chains, `workbench.colorCustomizations`, and
+  `editor.tokenColorCustomizations` (global and `[Theme Name]` scoped). Light, Dark,
+  High Contrast, High Contrast Light, and custom themes update line numbers,
+  editor/background colors, widgets, and syntax highlighting. Colors come from live
+  `--vscode-*` CSS variables with theme-file fallbacks, so late CSS injection and
+  theme switches settle without reopening the editor. The toolbar and drawing
+  palette also use live VS Code theme variables. See [Limitations](#limitations) for
+  TextMate-to-Monaco token approximation and `.tmTheme` support.
 - **Local only.** No runtime dependencies, telemetry, or network requests.
 
 ## Quick start
@@ -85,13 +108,20 @@ intentionally orphaned annotation.
 
 1. Click **Draw** (or press `Ctrl+Alt+D` / `Cmd+Alt+D`) and drag with the left
    mouse button across several lines. The status changes to `Anchored to line N`
-   while drawing; release to save.
-2. Scroll, resize the editor, change `editor.fontSize` or `editor.lineHeight`, or
-   press `Enter` above line 34. The seeded frame follows line 34.
-3. Delete or substantially rewrite line 34. The frame disappears and the toolbar
+   while drawing; release to save. The floating Pen/Eraser palette appears on the
+   right side while drawing mode is on.
+2. Click **Eraser** in that palette and touch the stroke you just drew (or drag
+   across several strokes). Marked strokes are previewed as removed; release to
+   delete every touched stroke as a whole. Starting an erase and pressing `Esc`
+   cancels the gesture without deleting.
+3. Scroll, resize the editor, change `editor.fontSize` or `editor.lineHeight`, or
+   press `Enter` above line 34. The seeded frame follows line 34. Changes to any
+   supported `editor.*` setting (including `[typescript]` overrides) and to the
+   active VS Code color theme apply live to both editor chrome and syntax colors.
+4. Delete or substantially rewrite line 34. The frame disappears and the toolbar
    shows **1 orphaned** (the second seeded annotation is already orphaned). Undo
    the edit and the frame returns.
-4. Check `.descript/annotations/src/checkout.ts.json` to see the saved JSON. The
+5. Check `.descript/annotations/src/checkout.ts.json` to see the saved JSON. The
    source file itself is never touched by annotation storage.
 
 If you want to start the development host from a terminal without F5:
@@ -120,9 +150,11 @@ details, and packaging.
 | Action | How |
 | --- | --- |
 | Toggle drawing mode | **Draw** toolbar button, `Ctrl+Alt+D` (`Cmd+Alt+D` on macOS), or **Descript: Toggle Drawing Mode** |
-| Draw a freehand stroke | In drawing mode, press and drag with the primary (left) mouse button on the code |
-| Finish and save a stroke | Release the mouse button (saved automatically to `.descript/annotations/`) |
-| Leave drawing mode | Click **Draw** again, press `Ctrl+Alt+D` again, or press `Esc` while the webview has focus |
+| Draw a freehand stroke | In drawing mode with **Pen** selected (the default), press and drag with the primary (left) mouse button on the code |
+| Erase strokes | In drawing mode, choose **Eraser** in the floating right-side palette, then click/touch or drag over strokes; every touched visible stroke is removed as a whole on release |
+| Cancel an active drawing or erase gesture | Press `Esc` (clears the active stroke / eraser preview and leaves drawing mode) |
+| Finish and save a stroke or erase | Release the mouse button (saved automatically to `.descript/annotations/`) |
+| Leave drawing mode | Click **Draw** again, press `Ctrl+Alt+D` again, or press `Esc` while the webview has focus; the palette hides and the tool resets to Pen |
 | Save the source document | `Ctrl+S` / `Cmd+S` (routed to the real `vscode.TextDocument`) |
 | Switch to the standard editor | Command Palette: **Reopen Editor With...** -> **Text Editor** |
 
@@ -196,22 +228,58 @@ Each annotation file is schema version 1:
   Limits are 2,000 annotations per file, 6,000 points per stroke, and 20,000,000
   characters per document.
 
-## Settings
+## Settings and themes
 
-Descript reads the relevant standard `editor.*` settings (including
-language-specific overrides) live while the editor is open, and adds two
-extension settings:
+Descript reads standard `editor.*` settings live for the current document
+(including rendered/nested values and language-specific overrides such as
+`"[typescript]": { "editor.fontSize": 18 }`) and adds two extension settings:
 
 | Setting | Default | Description |
 | --- | --- | --- |
 | `descript.defaultStrokeColor` | `#F97316` | Default color for new freehand strokes (`#rgb` or `#rrggbb`). |
 | `descript.defaultStrokeWidth` | `3` | Default width in CSS pixels for new strokes (0.5-32). |
 
-Inherited editor settings: `editor.fontFamily`, `editor.fontSize`,
-`editor.lineHeight`, `editor.tabSize`, `editor.insertSpaces`,
-`editor.fontLigatures`, `editor.wordWrap`, `editor.wordWrapColumn`,
-`editor.minimap.enabled`, and `editor.scrollBeyondLastLine`. Changes update the
-open editor without reopening the file.
+`src/editors/editorSettings.ts` reads the comprehensive set of `editor.*` options
+represented by `EditorOptions` in `src/shared/editorOptions.ts` and sends them to
+Monaco; changes update the open editor without reopening the file (model options
+such as `tabSize`, `insertSpaces`, `trimAutoWhitespace`, and bracket-pair
+colorization are updated on the model as well as the editor). This includes:
+
+- **Typography and wrapping:** `fontFamily`, `fontSize`, `fontWeight`,
+  `fontLigatures`, `fontVariations`, `letterSpacing`, `lineHeight`, `tabSize`,
+  `insertSpaces`, `useTabStops`, `stickyTabStops`, `wordWrap`, `wordWrapColumn`,
+  `wrappingIndent`, `wrappingStrategy`, `wordBreak`, `wordSeparators`, `rulers`,
+  `stopRenderingLineAfter`, `largeFileOptimizations`, `maxTokenizationLineLength`,
+  `unusualLineTerminators`.
+- **Layout and appearance:** line numbers, glyph margin, folding, show unused/
+  deprecated, line highlight, whitespace/control characters/final newline, cursor
+  style/blinking/smooth caret/surrounding lines, minimap, sticky scroll, padding,
+  scrollbars, scroll sensitivity/smooth scrolling, scroll-beyond-last-line/column,
+  overview ruler, indentation/bracket guides, bracket-pair colorization, matching
+  brackets, selection/occurrence highlighting, code lens, color decorators, links,
+  context menu, rounded/column selection, multicursor options, drag-and-drop,
+  clipboard options, accessibility options.
+- **Editing and assistance:** auto-closing brackets/quotes/comments/overtype/delete,
+  auto-surround, auto-indent, indent-on-paste, format-on-type/paste,
+  `trimAutoWhitespace`, linked editing, rename-on-type, tab completion, snippet
+  suggestions, quick suggestions, suggestion widget visibility and behavior,
+  parameter hints, lightbulb, inlay hints, hover, find, and Unicode highlighting.
+
+VS Code-only editor features that standalone Monaco does not provide (for example
+format-on-save, code actions on save, or other extensions' editor contributions) are
+not mirrored. Extension settings remain only the two stroke defaults above.
+
+**Theme synchronization.** The host resolves the active
+`workbench.colorTheme` contribution against installed/built-in theme extensions,
+reads JSON/JSONC theme files and their `include` chains, and merges
+`workbench.colorCustomizations` and `editor.tokenColorCustomizations` (including
+`[Theme Name]` scopes and named categories such as `comments`, `strings`,
+`keywords`, `numbers`, `types`, `functions`, and `variables`). The resolved
+`EditorTheme` carries Monaco color IDs plus Monaco token rules; the webview combines
+theme-file colors with live VS Code `--vscode-*` CSS variables (CSS variables take
+precedence once injected) and refreshes on theme switches, custom-editor startup,
+mutation of injected styles, and short fallback timers. Workbench chrome (toolbar,
+drawing palette, notices) uses VS Code theme variables directly.
 
 ## Architecture at a glance
 
@@ -223,8 +291,8 @@ CustomTextEditorProvider (descript.editor)
   WorkspaceEdit / onDidChangeTextDocument             |
   anchor reconciliation                                 v
   AnnotationStorage (.descript)                    Monaco EditorHost (model + view)
-  editor settings + theme kind                     DrawingOverlay (SVG, above Monaco)
-                                                     FreehandController (pointer input)
+  editorSettings.ts + editorTheme.ts               DrawingOverlay (SVG, above Monaco)
+  (editor.* options + active theme)                FreehandController + EraserController
 ```
 
 - **Stable APIs only.** No private VS Code APIs, native-editor DOM injection, or
@@ -232,7 +300,9 @@ CustomTextEditorProvider (descript.editor)
   own code view and an overlay sibling.
 - **Monaco owns code display/editing; SVG owns drawing.** The transparent SVG
   overlay covers Monaco, sets `pointer-events: none` when drawing is off, and
-  captures pointer events when drawing is on.
+  captures pointer events when drawing is on. The eraser hit-tests pointer segments
+  in viewport space against projected visible strokes and deletes touched strokes
+  as a whole.
 - **Bounded, validated protocol.** All host/webview messages are plain objects in
   `src/shared/protocol.ts`; every inbound webview message is parsed with
   `parseWebviewMessage()`, and stored/loaded annotation data is validated with
@@ -240,6 +310,12 @@ CustomTextEditorProvider (descript.editor)
 - **Smooth sync under concurrency.** At most one edit request is in flight and
   carries the host document version it was based on. External updates and resyncs
   rebase unacknowledged local input onto host text instead of overwriting it.
+- **Full theme and settings sync.** Pure helpers in `src/core/theme.ts` parse
+  JSONC theme files and map common TextMate scopes to Monaco token selectors; the
+  host resolves contributions/customizations and sends `EditorTheme` while
+  `editorSettings.ts` sends comprehensive Monaco-shaped `EditorOptions` including
+  language overrides. See the [theme limitation](#limitations) for approximation
+  details.
 - **Monaco workers work under webview CSP.** Monaco 0.58 workers are bundled by
   esbuild (`dist/workers/*.js`). A nonce inline bootstrap defines
   `MonacoEnvironment.getWorker`: it tries a direct classic `Worker(url)` and falls
@@ -252,31 +328,48 @@ state machine, anchoring rules, and storage invariants.
 
 ## Validation
 
-- `npm test` - 61 passing tests (60 cases across anchoring, geometry, languages,
-  text diffing/rebasing, storage, validation, and HTML/CSP/worker bootstrap, plus
-  the empty `helpers.js` file discovered by Node's test runner).
+- `npm test` - 73 passing entries (72 unit tests across anchoring, geometry, theme
+  resolution, languages, text diffing/rebasing, storage, validation, and
+  HTML/CSP/worker bootstrap, plus the empty `helpers.js` file discovered by Node's
+  test runner).
 - `npm run check-types` - TypeScript check across `src/**`.
 - `npm run compile` - extension host bundle, webview JS/CSS, and five Monaco
   worker bundles.
 - `npm run package` - production minified bundles.
 - Real VS Code Extension Development Host smoke-tested for default custom-editor
   opening, Monaco rendering, worker startup under the real webview CSP, drawing,
-  local edit dirty/save, external disk edit sync, and annotation autosave. See
-  [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
+  whole-stroke eraser deletion and persistence, local edit dirty/save, external
+  disk edit sync, annotation autosave, built-in Light/Dark and custom JSON theme
+  colors plus token colors, live color/token customizations, and live nested/
+  language-specific `editor.*` settings. See [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ## Limitations
 
 This MVP is deliberately narrow:
 
-- **Freehand only.** There are no arrows, shapes, text notes, sticky notes,
-  images/screenshots, eraser, selection/move/resize tools, styling panel, or
-  annotation undo/redo history. Stroke color and width come from settings
-  (`descript.defaultStrokeColor`, `descript.defaultStrokeWidth`).
+- **Freehand plus whole-stroke eraser only.** The floating right-side tool palette
+  contains Pen and Eraser. The eraser deletes every visible stroke it touches as a
+  whole; deletion is permanent (no annotation undo/redo history). There are no
+  arrows, shapes, text notes, sticky notes, images/screenshots, selection/move/
+  resize tools, styling panel, or manual stroke editing. Stroke color and width
+  come from settings (`descript.defaultStrokeColor`, `descript.defaultStrokeWidth`).
 - **No annotation management UI.** Strokes cannot be selected, moved, re-anchored,
-  or deleted in the editor. Orphaned annotations stay hidden in the overlay and
-  count in the toolbar badge; remove or edit the JSON file (close/reopen the
-  editor to reload) to manage them manually. Recovering a deleted line or undoing
-  the edit can restore an orphan automatically.
+  or individually deleted except by touching them with the eraser. Orphaned
+  annotations are hidden from the overlay and cannot be erased; they stay in
+  storage and count in the toolbar badge. Remove or edit the JSON file manually
+  (close/reopen the editor to reload) to manage them. Recovering a deleted line or
+  undoing the edit can restore an orphan automatically.
+- **Theme token colors are approximate.** Workbench/editor colors, color
+  customizations, and JSON theme token rules are synchronized, but standalone
+  Monaco uses Monarch tokenizers instead of VS Code's TextMate grammars. Common
+  TextMate scopes are mapped to Monaco selectors; descendant selectors are ignored,
+  some sub-scope distinctions collapse (for example TypeScript control keywords vs
+  storage keywords both use the `keyword` token, resolved from root `keyword` or
+  fallback scopes), and tokens without a mapped scope fall back to the theme's
+  editor foreground. `.tmTheme` XML token-color files are not parsed: JSON
+  workbench colors still apply and Monaco's built-in base token rules remain.
+  Workbench chrome outside the editor is not reimplemented; only registered Monaco
+  color IDs are mapped.
 - **No native-editor companion mode.** Descript is its own custom editor; it does
   not open beside the native editor or mirror its scroll. Use **Reopen Editor
   With...** to switch views. Because custom-editor priority is `default`,

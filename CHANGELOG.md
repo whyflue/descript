@@ -6,6 +6,63 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Floating right-side Pen/Eraser tool palette while drawing mode is active. Leaving
+  drawing mode hides the palette and resets the tool to Pen.
+- Whole-stroke eraser: touching any segment or endpoint of a visible stroke within
+  the 12 px footprint plus half its stroke width marks the stroke, previews its
+  removal, and deletes the entire stroke on release. All strokes touched during one
+  gesture are deleted as a single validated `deleteAnnotations` batch, persisted
+  atomically with optimistic UI, acknowledged via `acknowledgedDeletionId`, and
+  rolled back with a restored `annotationsUpdated` plus an error notice if storage
+  fails. Hidden orphaned annotations are not eraser targets; pointer cancellation,
+  lost capture, `Esc`, disabling drawing, and disposal clear the preview without
+  deleting.
+- Full VS Code color-theme synchronization: discovers the active
+  `workbench.colorTheme` contribution (including NLS labels and copied
+  extensions), reads JSON/JSONC theme files and `include` chains, merges
+  `workbench.colorCustomizations` and `editor.tokenColorCustomizations` (global and
+  `[Theme Name]` scoped), maps common TextMate scopes to Monaco token rules, and
+  sends a resolved `EditorTheme` (`kind`, `name`, Monaco `colors`, `rules`). The
+  webview merges theme-file colors with live `--vscode-*` CSS variables (CSS wins
+  once injected) and refreshes on delayed injection, style mutations, and theme
+  switches. Light, Dark, High Contrast, High Contrast Light, and custom JSON themes
+  are supported.
+- `test/theme.test.ts` with 9 unit tests for JSONC parsing, color normalization,
+  theme-file metadata/references, include cascading, color/token customizations,
+  TextMate-to-Monaco mapping, fallback foregrounds, and preserving Monaco base
+  token rules for unresolved themes.
+
+### Changed
+
+- Editor settings synchronization now mirrors the comprehensive set of standard
+  `editor.*` options supported by standalone Monaco through a serializable
+  `EditorOptions` payload (using Monaco option names), read per document and
+  language via `workspace.getConfiguration('editor', { uri, languageId })`
+  including flattened nested settings and `[language]` overrides. Changes apply
+  live; model options (`tabSize`, `insertSpaces`, `trimAutoWhitespace`,
+  `bracketColorizationOptions`) and editor options update without reopening the
+  tab. Extension settings remain only `descript.defaultStrokeColor` and
+  `descript.defaultStrokeWidth`.
+- `EditorSettings` now nests editor options under `editor: EditorOptions`;
+  `themeChanged` / `init.theme` carry resolved `EditorTheme` instead of a theme
+  kind string. Protocol accepts validated batched `deleteAnnotations`
+  (`deletionId`, unique non-empty `ids`), and `annotationsUpdated` carries
+  optional `acknowledgedDeletionId`.
+- Expanded geometry, validation, and HTML tests for eraser hit testing, deletion
+  protocol parsing, and tool-palette markup; suite now has 72 unit test cases
+  across eight files (73 passing entries including the empty `helpers.js`).
+
+### Known limitations
+
+- `.tmTheme` XML token-color files are not parsed; JSON workbench colors still
+  apply and Monaco's base token rules remain (`includeTokenRules: false`).
+- Standalone Monaco uses Monarch tokenizers, so TextMate-to-Monaco token coloring
+  is an approximation: descendant selectors are ignored and some sub-scope
+  distinctions collapse. VS Code-only editor features (format-on-save, code
+  actions on save, other extensions' editor contributions) are not mirrored.
+
 ## [0.2.0] — 2026-12-16
 
 Architecture-first MVP rebuild focused on a real VS Code custom text editor and

@@ -78,7 +78,6 @@ export class FreehandController {
   setEnabled(enabled: boolean): void {
     if (this.enabled === enabled) return;
     this.enabled = enabled;
-    this.svg.classList.toggle('is-drawing', enabled);
     if (!enabled) this.cancelActive();
   }
 

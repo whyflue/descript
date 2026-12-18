@@ -159,6 +159,83 @@ body {
   touch-action: none;
 }
 
+.drawing-overlay.is-erasing {
+  cursor: none;
+}
+
+.draw-tools {
+  position: absolute;
+  top: 50%;
+  right: 14px;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  transform: translateY(-50%);
+  border: 1px solid var(--vscode-editorWidget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+  border-radius: 6px;
+  background: var(--vscode-editorWidget-background, #252526);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+  user-select: none;
+}
+
+.draw-tools[hidden] {
+  display: none;
+}
+
+.tool-button {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--vscode-icon-foreground, var(--vscode-foreground, #cccccc));
+  cursor: pointer;
+}
+
+.tool-button:hover:not([aria-pressed='true']) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-button-secondaryHoverBackground, rgba(128, 128, 128, 0.18)));
+}
+
+.tool-button:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder, #007fd4);
+  outline-offset: -1px;
+}
+
+.tool-button[aria-pressed='true'] {
+  border-color: var(--vscode-button-background, #0e639c);
+  background: var(--vscode-button-background, #0e639c);
+  color: var(--vscode-button-foreground, #ffffff);
+}
+
+.tool-button[aria-pressed='true']:hover {
+  background: var(--vscode-button-hoverBackground, #1177bb);
+}
+
+.eraser-cursor {
+  position: absolute;
+  z-index: 5;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  margin-top: -12px;
+  margin-left: -12px;
+  border: 1.5px solid var(--vscode-editorCursor-foreground, #ffffff);
+  border-radius: 50%;
+  background: transparent;
+  background: color-mix(in srgb, var(--vscode-editor-background, #1e1e1e) 55%, transparent);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+}
+
+.eraser-cursor[hidden] {
+  display: none;
+}
+
 .loading {
   position: absolute;
   inset: 0;

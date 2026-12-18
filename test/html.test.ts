@@ -32,6 +32,10 @@ test('editor HTML includes CSP, assets, toolbar, overlay and worker bootstrap', 
   assert.ok(html.includes('href="https://example.test/dist/webview.css"'));
   assert.ok(html.includes('id="drawing-overlay"'));
   assert.ok(html.includes('id="draw-toggle"'));
+  assert.ok(html.includes('id="draw-tools"'));
+  assert.ok(html.includes('id="tool-pen"'));
+  assert.ok(html.includes('id="tool-eraser"'));
+  assert.ok(html.includes('id="eraser-cursor"'));
   assert.ok(html.includes('window.__descriptBoot = '));
   assert.ok(html.includes('getWorker: function'));
   assert.ok(html.includes('new Worker(url'));

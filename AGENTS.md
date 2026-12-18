@@ -2,7 +2,8 @@
 
 VS Code extension (`descript.editor` custom text editor) that opens source files
 in a Monaco Editor webview with a transparent SVG freehand drawing overlay
-anchored to code lines. TypeScript, bundled with esbuild, no runtime dependencies.
+(pen and whole-stroke eraser) anchored to code lines, and mirrors VS Code editor
+settings and color themes. TypeScript, bundled with esbuild, no runtime dependencies.
 
 ## Commands
 
@@ -12,7 +13,7 @@ anchored to code lines. TypeScript, bundled with esbuild, no runtime dependencie
   uses this background task and opens the `sample/` workspace.
 - `npm run check-types` - `tsc --noEmit` over `src/**` (does not typecheck `test/`).
 - `npm test` - compile tests with `tsconfig.test.json` into `.test-out/` then
-  `node --test .test-out` (61 passing cases: 60 tests + empty `helpers.js`).
+  `node --test .test-out` (73 passing entries: 72 tests across 8 files + empty `helpers.js`).
 - Single test: `npm run test:compile && node --test .test-out/test/anchoring.test.js`
   (add `--test-name-pattern "..."` to filter).
 - `npm run package` - production build (minified, no sourcemaps).
@@ -28,14 +29,17 @@ anchored to code lines. TypeScript, bundled with esbuild, no runtime dependencie
 - `src/editors/DescriptEditorProvider.ts` owns custom editor sessions for
   `descript.editor`: real `vscode.TextDocument`, `WorkspaceEdit` sync, external
   change echo suppression, anchor reconciliation/persistence, freehand autosave,
-  live editor settings/theme broadcasts, and `src/editors/editorSettings.ts`.
+  batched annotation deletion with rollback, live editor settings/theme broadcasts,
+  and `src/editors/editorSettings.ts` / `src/editors/editorTheme.ts`.
   `src/extension.ts` registers the provider and `descript.toggleDrawingMode` /
   `descript.save` commands.
 - `src/webview/` is the browser UI bundled as an IIFE: `main.ts` wiring/toolbar/
-  pending strokes, `editor/monacoEditor.ts` Monaco model/view/theme/geometry,
-  `drawing/freehand.ts` pointer capture and unit conversion, `drawing/overlay.ts`
-  SVG rendering, `sync/documentSync.ts` text sync state machine,
-  `html.ts` pure HTML/CSP/worker bootstrap builder, `workers/*.ts` Monaco workers.
+  tool palette/pending strokes and deletions, `editor/monacoEditor.ts` Monaco
+  model/view/theme/geometry, `drawing/freehand.ts` pointer capture and unit
+  conversion, `drawing/eraser.ts` whole-stroke hit testing and preview/commit,
+  `drawing/overlay.ts` SVG rendering, `sync/documentSync.ts` text sync state
+  machine, `html.ts` pure HTML/CSP/worker bootstrap builder, `workers/*.ts` Monaco
+  workers.
 - Trust boundary: `parseWebviewMessage()` in `src/shared/protocol.ts` and
   validators in `src/shared/validation.ts`. When adding a message type, update the
   union and parser; the host validates all webview input, and `AnnotationStorage`
@@ -53,11 +57,44 @@ anchored to code lines. TypeScript, bundled with esbuild, no runtime dependencie
   `getScrollTop/Left`, and font metrics; pointer down uses
   `getTargetAtClientPoint` (fallback vertical geometry). Never bake screen pixels
   into stored points.
+- Eraser: the floating right-side palette (`#draw-tools`) switches between Pen and
+  Eraser while drawing mode is on; leaving drawing mode hides it and resets the
+  tool to Pen. Eraser hit-testing (`ERASER_RADIUS = 12` CSS px plus half stroke
+  width) tests pointer segments/click points against projected visible strokes;
+  touching any part previews removal of the whole stroke, and pointer-up sends one
+  batched `deleteAnnotations`. Hidden orphaned annotations and already pending
+  deletions are not targets. Pointer cancel, lost capture, disabling drawing,
+  `Esc`, and disposal clear the preview without deleting.
 - Text sync (`src/core/textDiff.ts`, `src/webview/sync/documentSync.ts`): at most
   one in-flight edit with `baseVersion`; host ACK advances version; stale edits get
   `resync`; host echoes are suppressed by pending origin token/session id and
   `applyingHost`; external updates/resyncs preserve unacknowledged local input via
   `rebaseText(acknowledgedText, localModelText, hostText)` and then flush it.
+- Settings: `EditorSettings = { editor: EditorOptions, defaultStrokeColor,
+  defaultStrokeWidth }`; `EditorOptions` in `src/shared/editorOptions.ts` follows
+  Monaco option names. `editorSettings.ts` reads comprehensive `editor.*` options
+  (including nested settings and `[language]` overrides) through
+  `workspace.getConfiguration('editor', { uri, languageId })`. The webview passes
+  `settings.editor` directly to Monaco and updates model options (`tabSize`,
+  `insertSpaces`, `trimAutoWhitespace`, `bracketColorizationOptions`) live.
+- Live refresh: `DescriptEditorProvider` listens to
+  `workspace.onDidChangeConfiguration` and `window.onDidChangeActiveColorTheme`.
+  Changes to `editor.*` / `descript.*` broadcast `settingsChanged` and re-resolve
+  the theme (`editor.tokenColorCustomizations` is also read there); changes to
+  `workbench.colorTheme` / `workbench.colorCustomizations` or the active theme
+  kind broadcast `themeChanged`. Each session re-reads against its own document
+  URI and language id, so per-language overrides apply without reopening the tab.
+- Themes: `src/core/theme.ts` is pure JSONC/theme parsing, color normalization,
+  customization merging, TextMate-to-Monaco token mapping, and color bindings.
+  `src/editors/editorTheme.ts` discovers active theme contributions from
+  `vscode.extensions.all` (including NLS labels), loads JSON theme include chains,
+  merges `workbench.colorCustomizations` / `editor.tokenColorCustomizations`, and
+  sends `EditorTheme`. The webview merges theme-file colors with `--vscode-*` CSS
+  variables (CSS wins once injected), retries on delayed injection, and observes
+  style mutations. `.tmTheme` XML token colors are not parsed; JSON workbench
+  colors still apply and `includeTokenRules: false` keeps Monaco's base tokens.
+  Monarch token mappings approximate TextMate (descendant selectors ignored, some
+  sub-scope distinctions collapse).
 - Annotation persistence is separate from source files:
   `.descript/annotations/<encoded workspace-relative path>.json` (schema version
   1, no manifest/assets). Reserved-name-safe, collision-free per-segment path
@@ -67,8 +104,12 @@ anchored to code lines. TypeScript, bundled with esbuild, no runtime dependencie
   are inspected inside the per-file write queue on every save (inspection is not
   cached, so external corruption after load/save is still backed up). Writes are
   serialized per file and use temp+rename (Windows remove-then-rename fallback).
-  If autosave fails, remove the annotation by id from the current array and notify
-  the webview (`annotationFailed`) to drop the optimistic stroke.
+  If freehand autosave fails, remove the annotation by id from the current array
+  and notify the webview (`annotationFailed`) to drop the optimistic stroke. If
+  deletion persistence fails, restore the removed annotations into the current
+  array, acknowledge the deletion so pending ids clear, send corrected
+  `annotationsUpdated`, and post an error notice; otherwise acknowledge with
+  `acknowledgedDeletionId`.
 - Monaco 0.58 worker loading: `esbuild.mjs` bundles editor/ts/json/css/html workers
   as self-contained IIFEs; `html.ts` defines `MonacoEnvironment.getWorker` (not
   `getWorkerUrl`) trying classic `new Worker(url)` then falling back to a
@@ -88,7 +129,8 @@ anchored to code lines. TypeScript, bundled with esbuild, no runtime dependencie
   worker bundles. Rebuild (`npm run compile`/watch) after webview/CSS/HTML changes.
 - Webview `Ctrl/Cmd+S` is intercepted in capture-phase keydown and posted as
   `save`; VS Code command keybinding `descript.save` covers focus outside the
-  webview. `Esc` leaves drawing mode and cancels active gestures.
+  webview. `Esc` leaves drawing mode and cancels active pen/eraser gestures (an
+  eraser gesture cancelled mid-preview does not delete strokes).
 - `supportsMultipleEditorsPerDocument` is `false`; annotation JSON is read on open
   and not watched live; one active session receives commands via `activeSession`.
 - Provider preserves reconciled in-memory annotations if persisting updated anchors
@@ -97,6 +139,31 @@ anchored to code lines. TypeScript, bundled with esbuild, no runtime dependencie
   channel.
 - `npm test` also discovers `.test-out/test/helpers.js` as an empty passing test
   file; that is expected.
-- Existing code editing/theme settings are inherited from `editor.*` live;
-  extension settings are only `descript.defaultStrokeColor` and
+- Existing code editing/theme settings are inherited from `editor.*` live, and
+  VS Code color themes/token customizations are resolved into `EditorTheme`.
+  Extension settings remain only `descript.defaultStrokeColor` and
   `descript.defaultStrokeWidth`.
+- Theme CSS variables can arrive after an editor starts or after a theme switch;
+  `MonacoEditorHost` retries refreshes and observes style mutations. Keep
+  `MONACO_THEME_COLOR_BINDINGS` limited to color ids registered for Monaco; CSS
+  variables win over theme-file fallback colors once injected.
+- Standalone Monaco uses Monarch tokenizers, not TextMate grammars, so token colors
+  are mapped approximations. `.tmTheme` XML token files are not parsed; keep
+  `includeTokenRules: false` in that case so Monaco's base token rules remain.
+  Verify meaningful theme/settings changes in the real Extension Development Host,
+  not only the browser harness. The real-host Playwright/CDP full-sync smoke
+  harness used during development lives outside the repo and is not checked in.
+- VS Code-only editor capabilities that standalone Monaco cannot execute (for
+  example format-on-save, code actions on save, and other extensions' editor
+  contributions) are not mirrored. Do not describe the sync as full VS Code
+  feature parity; the supported surface is the resolved color/token theme plus
+  the serialized `editor.*` options in `EditorOptions`.
+- Real-host, browser, and manual tests can leave residue in the seeded fixtures or
+  the isolated VS Code profile (anchor lines shifted by reconciliation, extra
+  strokes, test settings, or generated `.descript` backups). Restore
+  `sample/src/checkout.ts` and
+  `sample/.descript/annotations/src/checkout.ts.json` from git before committing;
+  do not include test residue in feature commits.
+- The extension version remains `0.2.0` until a release is explicitly requested;
+  eraser and full theme/settings synchronization are tracked under `[Unreleased]`
+  in `CHANGELOG.md`.
