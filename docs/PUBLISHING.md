@@ -46,7 +46,7 @@ renamed - before publishing:
 | --- | --- |
 | `publisher` | Set to the real Marketplace publisher ID. |
 | `name` / `displayName` | `descript` / `Descript` - confirm the ID is available. |
-| `version` | `0.3.0` for the current release; follow semver afterwards. |
+| `version` | `0.3.1` for the current release; follow semver afterwards. |
 | `description` | Leads with the freehand/custom-editor/Monaco value proposition. |
 | `license` | `MIT`; `LICENSE` is at the repository root. |
 | `icon` | `media/icon.png` (256x256 PNG, transparent background) - satisfies the >=128x128 requirement. |
@@ -82,7 +82,7 @@ icons not needed at runtime, and `*.vsix`/`*.log`.
 
 Run from a clean checkout with Node 20+ and `npm ci` (or `npm install`):
 
-- [ ] `npm test` - 73 passing entries (72 unit test cases + empty helpers file).
+- [ ] `npm test` - 83 passing entries (82 unit test cases + empty helpers file).
 - [ ] `npm run check-types` - clean.
 - [ ] `npm run compile` - extension host, webview JS/CSS, and five Monaco workers
       built into `dist/` including `dist/workers/`.
@@ -147,7 +147,7 @@ npx vsce package --no-dependencies
 ```
 
 `--no-dependencies` is required because the package has no runtime `dependencies`
-(everything is bundled). The output is `descript-0.3.0.vsix` for this version.
+(everything is bundled). The output is `descript-0.3.1.vsix` for this version.
 
 Inspect the contents before publishing:
 
@@ -164,7 +164,7 @@ Confirm there are no `src/`, `sample/`, `test/`, `docs/`, `node_modules/`, or
 Test the exact artifact you will publish:
 
 ```bash
-code --install-extension descript-0.3.0.vsix
+code --install-extension descript-0.3.1.vsix
 ```
 
 Open a new VS Code window with `sample/` or another local folder (or worktree copy
@@ -188,13 +188,13 @@ proceeding.
 
 1. Confirm you are on the release commit and the working tree is clean.
 2. Confirm `version` in `package.json` and the top entry in `CHANGELOG.md` match
-   (`0.3.0`).
+   (`0.3.1`).
 3. Log in if needed: `npx vsce login <publisher>` (or set `VSCE_PAT`).
 4. Publish the exact VSIX that was inspected, or let `vsce` rebuild it:
 
    ```bash
    # Option A: publish the inspected artifact
-   npx vsce publish --packagePath descript-0.3.0.vsix
+   npx vsce publish --packagePath descript-0.3.1.vsix
 
    # Option B: bump + build + publish in one step (after manual checklist)
    npx vsce publish patch --no-dependencies
@@ -213,7 +213,7 @@ proceeding.
    version patch|minor|major --no-git-tag-version` or manually).
 3. Re-run the full pre-release checklist, package, inspect, smoke-test the VSIX.
 4. Publish with `npx vsce publish --no-dependencies` (or the explicit version).
-5. Tag the release commit in git (`v0.3.0`) and push tags if the repository is
+5. Tag the release commit in git (`v0.3.1`) and push tags if the repository is
    public.
 
 ### 4.3 Automated publishing (recommended once the repository is hosted)
@@ -240,7 +240,7 @@ can trigger the release environment.
   - [ ] Icon and gallery banner look correct in light and dark Marketplace themes.
   - [ ] Categories, keywords, license, publisher, version, and last-updated date are
         correct.
-  - [ ] **Changelog** tab shows the `0.3.0` entry.
+  - [ ] **Changelog** tab shows the `0.3.1` entry.
 - [ ] Install from the Marketplace in a fresh VS Code (Extensions view -> search
       **Descript** -> Install, or `code --install-extension descript-labs.descript`).
 - [ ] Open a local folder with a supported file: it opens in Descript Editor by
@@ -276,7 +276,7 @@ can trigger the release environment.
 
 ```text
 [ ] Version bumped in package.json + CHANGELOG entry dated
-[ ] npm ci && npm test (73 entries / 72 unit cases) && npm run check-types && npm run compile
+[ ] npm ci && npm test (83 entries / 82 unit cases) && npm run check-types && npm run compile
 [ ] Manual Extension Development Host smoke pass (workers, draw/erase, sync, orphan, corruption, themes/settings)
 [ ] package.json metadata (publisher, repository, bugs, icon, version) confirmed
 [ ] npm run package && npx vsce package --no-dependencies (Node 20+)
@@ -297,5 +297,5 @@ can trigger the release environment.
 4. Optional: record a short GIF of draw -> scroll/font change -> edit above anchor
    -> delete line/orphan -> undo recovery for the listing.
 5. The old v0.1.0 `.descript/files/` format is not migrated by v0.2.0+ (including
-   v0.3.0); mention this clearly in release notes for anyone upgrading from an
+   v0.3.1); mention this clearly in release notes for anyone upgrading from an
    unpublished/early build.

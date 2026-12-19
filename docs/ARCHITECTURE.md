@@ -1,6 +1,6 @@
 # Descript - Technical Architecture
 
-This document describes how the v0.3.0 Descript extension is structured, why the
+This document describes how the v0.3.1 Descript extension is structured, why the
 major decisions were made, and which invariants keep source text, Monaco, SVG
 geometry, and `.descript/` storage consistent.
 
@@ -254,11 +254,13 @@ harness as well.
 - `src/editors/editorTheme.ts` resolves the active `workbench.colorTheme`
   contribution from `vscode.extensions.all` (including NLS labels and copied
   extensions), loads JSON/JSONC theme files and include chains from disk, and
-  merges `workbench.colorCustomizations` / `editor.tokenColorCustomizations`
-  through pure helpers in `src/core/theme.ts` into an `EditorTheme` (`kind`,
-  `name`, Monaco `colors`, and Monaco `rules`). If no theme file or token-color
-  source could be loaded, `includeTokenRules: false` keeps Monaco's built-in token
-  rules. `.tmTheme` XML token files are not parsed.
+  merges theme `semanticTokenColors`, `workbench.colorCustomizations`,
+  `editor.tokenColorCustomizations`, and `editor.semanticTokenColorCustomizations`
+  (global and `[Theme Name]` scoped) through pure helpers in `src/core/theme.ts`
+  into an `EditorTheme` (`kind`, `name`, Monaco `colors`, and Monaco `rules`), using
+  the document's `languageId` for semantic selectors. If no theme file or
+  token-color/semantic-color source could be loaded, `includeTokenRules: false`
+  keeps Monaco's built-in token rules. `.tmTheme` XML token files are not parsed.
 - Defines a `descript` Monaco theme (`inherit: true`) with VS Code theme colors
   mapped from registered Monaco color IDs. `readThemeColors` combines theme-file
   fallback colors with live computed `--vscode-*` CSS variables (CSS variables win
@@ -814,8 +816,9 @@ Other host invariants:
 
 - `src/core/theme.ts` is DOM/VS Code-free and unit tested: `parseJsonc` strips
   comments/trailing commas with string awareness; `normalizeThemeFile` reads
-  `name`/`include`/`colors`/inline or referenced `tokenColors`; `mergeResolvedThemes`
-  cascades include chains (child colors override, token rules append in order);
+  `name`/`include`/`colors`/inline or referenced `tokenColors` and
+  `semanticTokenColors`; `mergeResolvedThemes` cascades include chains (child
+  colors override, token rules append in order, semantic token colors merge by key);
   `normalizeThemeColor` converts `#rgb/#rgba/#rrggbb/#rrggbbaa`, `rgb()/rgba()`
   (including percentages/alpha) and `transparent` into `#RRGGBB[AA]` for Monaco;
   `resolveColorCustomizations` merges global and `[Active Theme]` scoped
@@ -830,6 +833,27 @@ Other host invariants:
   standalone Monaco tokenizers emit simplified tokens. `includeTokenRules: false`
   returns no rules (preserving Monaco base token rules) when a theme/token source
   could not be resolved.
+- Semantic token theme resolution: `TOKEN_SEMANTIC_CANDIDATES` maps known Monaco
+  token names (`namespace`, `property`, `function`, `predefined.function`,
+  `variable.parameter`, `identifier`, `type.identifier`, etc.) to semantic
+  selectors. `resolveSemanticTokenCustomizations` merges global and active-theme
+  `editor.semanticTokenColorCustomizations.rules`; semantic selectors parse
+  modifiers and `:language` qualifiers, match from most to least specific, and their
+  resolved style is applied before the TextMate fallback for the same token.
+- Python tokenization: pure-core `src/core/pythonTokenizer.ts` lexes/classifies one
+  line at a time with a serializable/clonable state (`tripleQuote` for multiline
+  triple-quoted strings, `def` parameter-list depth and parameter expectation across
+  multiline signatures, imports, loop/assignment targets, and symbol kinds for
+  variables/parameters/functions/types/namespaces). It emits Monaco token names such
+  as `namespace`, `function`, `predefined.function`, `variable.parameter`,
+  `identifier`, `type.identifier`, `property`, `keyword.function`,
+  `keyword.control`, `keyword.control.import`, `keyword.operator.*`,
+  `constant.language`, `string`, `string.escape`, `number`, and `comment` (unary
+  signed number literals fold into number tokens). `src/webview/editor/pythonLanguage.ts`
+  registers the provider once with `monaco.languages.setTokensProvider('python', ...)`
+  and wraps the core state for Monaco `IState.clone/equals`; `MonacoEditorHost`
+  calls it before resolving the model language, replacing Monaco's generic Python
+  Monarch grammar while other languages keep their bundled tokenizers.
 - `MONACO_THEME_COLOR_BINDINGS` maps VS Code color IDs to Monaco's registered
   color IDs (editor background/foreground/line numbers/cursor/selection/find/match,
   guides, brackets, widgets, suggestions, hovers, ghost text/code lens/inlay hints,
@@ -840,12 +864,13 @@ Other host invariants:
   `vscode.extensions.all` (resolving `%nls%` labels from `package.nls*.json` and
   matching setting id/label/raw label with fallbacks for built-in dark/light/high
   contrast themes), loads JSON/JSONC theme files and include chains from disk, and
-  marks whether any token-color source was parsed. Token-color string references
-  are resolved relative to the theme file; `.tmTheme` XML files are detected and
-  treated as unavailable so JSON workbench colors still apply while Monaco keeps
-  its base token rules. `readEditorTheme` merges
-  `workbench.colorCustomizations` and `editor.tokenColorCustomizations` and returns
-  `EditorTheme { kind, name, colors, rules }`.
+  marks whether any token-color or semantic-color source was parsed. Token-color
+  string references are resolved relative to the theme file; `.tmTheme` XML files
+  are detected and treated as unavailable so JSON workbench colors still apply while
+  Monaco keeps its base token rules. `readEditorTheme` merges
+  `workbench.colorCustomizations`, `editor.tokenColorCustomizations`, and
+  `editor.semanticTokenColorCustomizations` and returns
+  `EditorTheme { kind, name, colors, rules }` using the document languageId.
 - `MonacoEditorHost` merges theme-file fallback colors with computed
   `--vscode-*` CSS variables from `document.body` (CSS variables take precedence
   once VS Code injects the new theme), defines the `descript` Monaco theme with
@@ -878,8 +903,8 @@ Other host invariants:
 ## 10. Validation and test coverage
 
 `npm test` compiles plain-Node sources and tests via `tsconfig.test.json` into
-`.test-out/` and runs `node --test .test-out` (72 test cases across eight files
-plus the empty `helpers.js` file, reported as 73 passing entries). Coverage by
+`.test-out/` and runs `node --test .test-out` (82 test cases across nine files
+plus the empty `helpers.js` file, reported as 83 passing entries). Coverage by
 area:
 
 - `test/anchoring.test.ts` (16): anchor capture/normalization/fingerprint/context,
@@ -892,11 +917,16 @@ area:
 - `test/languages.test.ts` (2): alias mapping, unknown language fallback.
 - `test/textDiff.test.ts` (9): single-range diffs, surrogate pairs, rebase merge
   cases (same-offset insertions, disjoint edits, overlaps, unchanged fast paths).
-- `test/theme.test.ts` (9): JSONC comment/trailing-comma/BOM parsing, color
-  normalization, theme metadata/tokenColors references, include cascade merging,
-  color customization scoping, TextMate-to-Monaco token mapping and fallback,
-  keeping Monaco base rules for unresolved themes, and global/scoped
-  `editor.tokenColorCustomizations`.
+- `test/theme.test.ts` (13): JSONC comment/trailing-comma/BOM parsing, color
+  normalization, theme metadata/tokenColors/semanticTokenColors references, include
+  cascade merging, color customization scoping, TextMate-to-Monaco token mapping
+  and fallback, keeping Monaco base rules for unresolved themes,
+  global/scoped `editor.tokenColorCustomizations`, semantic token style resolution
+  (modifiers and language qualifiers), and semantic customizations.
+- `test/pythonTokenizer.test.ts` (6): screenshot reference code categories,
+  strings/escapes/comments/numbers/Unicode identifiers, triple-quoted string state
+  across lines, multiline `def` signatures/annotations, classes/imports/attributes/
+  builtins/unary literals, and non-mutating state clone/equals behavior.
 - `test/storage.test.ts` (15): path safety/encoding/collision-free reserved names,
   readable round-trips, read creates nothing, zero pruning, corrupt backup, write
   serialization/atomic behavior, write-time corruption detection after load and
@@ -935,12 +965,14 @@ harness cannot fully exercise.
   deletes it entirely on release, with optimistic preview and atomic batched save;
   there is no annotation undo/redo history, and hidden orphaned strokes are not
   erased. This favors a simple, predictable gesture over partial-stroke editing.
-- **Theme mapping approximation:** standalone Monaco uses Monarch tokenizers, so
-  TextMate scopes are mapped through `TOKEN_SCOPE_CANDIDATES`; descendant selectors
-  and some sub-scope distinctions are lost. `.tmTheme` XML token files are not
-  parsed; JSON workbench colors/customizations still apply while Monaco base token
-  rules remain. Full VS Code text rendering and unregistered workbench color IDs
-  are out of scope.
+- **Theme mapping approximation:** other languages use standalone Monaco's Monarch
+  tokenizers, so TextMate scopes are mapped through `TOKEN_SCOPE_CANDIDATES`;
+  descendant selectors and some sub-scope distinctions are lost. Python uses the
+  project stateful tokenizer plus semantic token color resolution, which is lexical
+  rather than a full Pylance language server and can differ on arbitrary semantic
+  cases. `.tmTheme` XML token files are not parsed; JSON workbench
+  colors/customizations still apply while Monaco base token rules remain. Full VS
+  Code text rendering and unregistered workbench color IDs are out of scope.
 - **Adding a message:** update the union and runtime parser in
   `src/shared/protocol.ts`, handle it in `DescriptEditorProvider` (host input must
   be validated) and/or `src/webview/main.ts`, and add protocol/unit tests.

@@ -4,6 +4,46 @@ All notable changes to Descript are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] — 2026-12-19
+
+Patch release focused on Python highlighting fidelity in the standalone Monaco
+editor, with no storage-format, annotation, drawing, or extension-setting changes.
+
+### Fixed
+
+- Python syntax and type coloring now matches the active VS Code Python theme
+  more closely in standalone Monaco. Added a pure, stateful Python tokenizer
+  (`src/core/pythonTokenizer.ts`) with a Monaco adapter
+  (`src/webview/editor/pythonLanguage.ts`) that classifies imports/modules as
+  `namespace`, function declarations/calls/methods as `function`, builtins
+  (`len`, `print`, `input`, etc.) as `predefined.function`, parameters as
+  `variable.parameter`, variables as `identifier`, builtin types (`range`, `int`,
+  `str`, etc.) as `type.identifier`, non-call attributes as `property`, unary
+  signed number literals as numbers, constants (`True`/`False`/`None`) as
+  `constant.language`, operators by category, and strings/escapes/comments with
+  multiline `def` signatures and triple-quoted strings tracked across lines.
+
+### Added
+
+- Theme resolution now reads JSON theme `semanticTokenColors` (including
+  language-qualified selectors and modifiers) and merges
+  `editor.semanticTokenColorCustomizations` (global and `[Theme Name]` scoped).
+  Semantic token styles apply before TextMate scope fallbacks for known Python
+  categories, with new token mappings for `namespace`, `property`,
+  `keyword.class`, `predefined.function`, and type/parameter/variable semantic
+  selectors.
+- Unit coverage for Python tokenization/classification and semantic theme color
+  resolution (suite now has 82 test cases across nine files, reported as 83
+  passing entries including the empty `helpers.js`).
+
+### Validation
+
+- `npm test`, `npm run check-types`, `npm run compile`, and the browser harness
+  rendering of the reference Python example against the active Bearded Monokai
+  Black theme verified the expected token colors (`namespace`, `function`,
+  `variable.parameter`, operators, strings, numbers, builtin types, and
+  properties).
+
 ## [0.3.0] — 2026-12-18
 
 Whole-stroke eraser and full VS Code color-theme/editor-settings synchronization
@@ -172,7 +212,8 @@ First release. **Visualize your code.**
 - Validation and safety: runtime message parser and payload validators at the host boundary, path-encoding and confinement rules, nonce-based webview CSP, and defensive re-validation of stored data.
 - Browser demo harness with mock transport, seeded sample workspace, 37 unit tests, and Playwright-based demo QA scripts.
 
-[Unreleased]: https://github.com/whyflue/descript/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/whyflue/descript/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/whyflue/descript/releases/tag/v0.3.1
 [0.3.0]: https://github.com/whyflue/descript/releases/tag/v0.3.0
 [0.2.0]: https://github.com/whyflue/descript/releases/tag/v0.2.0
 [0.1.0]: https://github.com/whyflue/descript/releases/tag/v0.1.0

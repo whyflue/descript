@@ -13,7 +13,7 @@ settings and color themes. TypeScript, bundled with esbuild, no runtime dependen
   uses this background task and opens the `sample/` workspace.
 - `npm run check-types` - `tsc --noEmit` over `src/**` (does not typecheck `test/`).
 - `npm test` - compile tests with `tsconfig.test.json` into `.test-out/` then
-  `node --test .test-out` (73 passing entries: 72 tests across 8 files + empty `helpers.js`).
+  `node --test .test-out` (83 passing entries: 82 tests across 9 files + empty `helpers.js`).
 - Single test: `npm run test:compile && node --test .test-out/test/anchoring.test.js`
   (add `--test-name-pattern "..."` to filter).
 - `npm run package` - production build (minified, no sourcemaps).
@@ -37,9 +37,16 @@ settings and color themes. TypeScript, bundled with esbuild, no runtime dependen
   tool palette/pending strokes and deletions, `editor/monacoEditor.ts` Monaco
   model/view/theme/geometry, `drawing/freehand.ts` pointer capture and unit
   conversion, `drawing/eraser.ts` whole-stroke hit testing and preview/commit,
-  `drawing/overlay.ts` SVG rendering, `sync/documentSync.ts` text sync state
-  machine, `html.ts` pure HTML/CSP/worker bootstrap builder, `workers/*.ts` Monaco
-  workers.
+  `drawing/overlay.ts` SVG rendering, `editor/pythonLanguage.ts` Monaco Python
+  token-provider adapter, `sync/documentSync.ts` text sync state machine,
+  `html.ts` pure HTML/CSP/worker bootstrap builder, `workers/*.ts` Monaco
+  workers. Python lexical/classification logic lives in pure-core
+  `src/core/pythonTokenizer.ts` (stateful across lines: triple-quoted strings,
+  multiline `def` parameters, imports, symbols; emits specific Monaco token names
+  such as `namespace`, `function`, `predefined.function`, `variable.parameter`,
+  `type.identifier`, `property`, `keyword.*`, `constant.language`, and
+  `string.escape`). `monacoEditor.ts` registers it with
+  `monaco.languages.setTokensProvider('python', ...)`.
 - Trust boundary: `parseWebviewMessage()` in `src/shared/protocol.ts` and
   validators in `src/shared/validation.ts`. When adding a message type, update the
   union and parser; the host validates all webview input, and `AnnotationStorage`
@@ -80,21 +87,29 @@ settings and color themes. TypeScript, bundled with esbuild, no runtime dependen
 - Live refresh: `DescriptEditorProvider` listens to
   `workspace.onDidChangeConfiguration` and `window.onDidChangeActiveColorTheme`.
   Changes to `editor.*` / `descript.*` broadcast `settingsChanged` and re-resolve
-  the theme (`editor.tokenColorCustomizations` is also read there); changes to
+  the theme (`editor.tokenColorCustomizations` and
+  `editor.semanticTokenColorCustomizations` are also read there); changes to
   `workbench.colorTheme` / `workbench.colorCustomizations` or the active theme
   kind broadcast `themeChanged`. Each session re-reads against its own document
   URI and language id, so per-language overrides apply without reopening the tab.
 - Themes: `src/core/theme.ts` is pure JSONC/theme parsing, color normalization,
-  customization merging, TextMate-to-Monaco token mapping, and color bindings.
-  `src/editors/editorTheme.ts` discovers active theme contributions from
-  `vscode.extensions.all` (including NLS labels), loads JSON theme include chains,
-  merges `workbench.colorCustomizations` / `editor.tokenColorCustomizations`, and
-  sends `EditorTheme`. The webview merges theme-file colors with `--vscode-*` CSS
-  variables (CSS wins once injected), retries on delayed injection, and observes
-  style mutations. `.tmTheme` XML token colors are not parsed; JSON workbench
-  colors still apply and `includeTokenRules: false` keeps Monaco's base tokens.
-  Monarch token mappings approximate TextMate (descendant selectors ignored, some
-  sub-scope distinctions collapse).
+  customization merging, semantic-token style resolution, TextMate-to-Monaco token
+  mapping, and color bindings. `src/editors/editorTheme.ts` discovers active theme
+  contributions from `vscode.extensions.all` (including NLS labels), loads JSON
+  theme include chains, merges `workbench.colorCustomizations`,
+  `editor.tokenColorCustomizations`, and `editor.semanticTokenColorCustomizations`,
+  and sends `EditorTheme`; `buildEditorTheme` also receives the document
+  `languageId` and the theme file's `semanticTokenColors`. Semantic token styles
+  (selectors, modifiers, language qualifiers) are applied before TextMate
+  fallbacks for known token categories (`namespace`, `property`, `function`,
+  `predefined.function`, `parameter`, `variable`, etc.). The webview merges
+  theme-file colors with `--vscode-*` CSS variables (CSS wins once injected),
+  retries on delayed injection, and observes style mutations. `.tmTheme` XML token
+  colors are not parsed; JSON workbench colors still apply and
+  `includeTokenRules: false` keeps Monaco's base tokens. Monarch token mappings
+  approximate TextMate (descendant selectors ignored, some sub-scope distinctions
+  collapse); Python uses the project tokenizer above instead of Monaco's generic
+  Python Monarch grammar.
 - Annotation persistence is separate from source files:
   `.descript/annotations/<encoded workspace-relative path>.json` (schema version
   1, no manifest/assets). New writes use `GENERATOR = 'descript/0.3.0'`; files
@@ -150,12 +165,16 @@ settings and color themes. TypeScript, bundled with esbuild, no runtime dependen
   `MonacoEditorHost` retries refreshes and observes style mutations. Keep
   `MONACO_THEME_COLOR_BINDINGS` limited to color ids registered for Monaco; CSS
   variables win over theme-file fallback colors once injected.
-- Standalone Monaco uses Monarch tokenizers, not TextMate grammars, so token colors
-  are mapped approximations. `.tmTheme` XML token files are not parsed; keep
-  `includeTokenRules: false` in that case so Monaco's base token rules remain.
-  Verify meaningful theme/settings changes in the real Extension Development Host,
-  not only the browser harness. The real-host Playwright/CDP full-sync smoke
-  harness used during development lives outside the repo and is not checked in.
+- Other languages use standalone Monaco's Monarch tokenizers, not TextMate
+  grammars, so their token colors are mapped approximations. Python (and Python
+  syntax/type color categories) uses the project tokenizer plus semantic-token
+  theme resolution; it is lexical/stateful rather than a full Pylance language
+  server, so arbitrary Python semantic cases can still differ. `.tmTheme` XML
+  token files are not parsed; keep `includeTokenRules: false` in that case so
+  Monaco's base token rules remain. Verify meaningful theme/settings changes in
+  the real Extension Development Host, not only the browser harness. The
+  real-host Playwright/CDP full-sync smoke harness used during development lives
+  outside the repo and is not checked in.
 - VS Code-only editor capabilities that standalone Monaco cannot execute (for
   example format-on-save, code actions on save, and other extensions' editor
   contributions) are not mirrored. Do not describe the sync as full VS Code
@@ -167,7 +186,8 @@ settings and color themes. TypeScript, bundled with esbuild, no runtime dependen
   `sample/src/checkout.ts` and
   `sample/.descript/annotations/src/checkout.ts.json` from git before committing;
   do not include test residue in feature commits.
-- Current release is `0.3.0` (tag `v0.3.0`, 2026-12-18), which adds the
+- Current release is `0.3.1` (tag `v0.3.1`, 2026-12-19), a Python coloration
+  patch on top of `0.3.0` (tag `v0.3.0`, 2026-12-18), which added the
   whole-stroke eraser and full theme/settings synchronization. Start subsequent
   changes under `[Unreleased]` in `CHANGELOG.md`; bump the version only when a
   release is explicitly requested.

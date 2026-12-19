@@ -219,6 +219,10 @@ function loadThemeFile(filePath: string, active: Set<string>, depth: number): Lo
     const data = normalizeThemeFile(raw);
     if (!data) return undefined;
     const inlineTokenColors = isRecord(raw) && Array.isArray(raw.tokenColors);
+    const hasInlineSemanticColors =
+      isRecord(raw) &&
+      isRecord(raw.semanticTokenColors) &&
+      Object.keys(raw.semanticTokenColors).length > 0;
 
     let base: LoadedTheme | undefined;
     if (data.include) {
@@ -227,11 +231,11 @@ function loadThemeFile(filePath: string, active: Set<string>, depth: number): Lo
     }
 
     let child = data;
-    let childTokenColorsAvailable = inlineTokenColors;
+    let childTokenColorsAvailable = inlineTokenColors || hasInlineSemanticColors;
     if (data.tokenColorsReference) {
       const referenced = loadTokenColorsReference(path.dirname(resolved), data.tokenColorsReference);
       child = { ...data, tokenColors: referenced ?? [] };
-      childTokenColorsAvailable = referenced !== undefined;
+      childTokenColorsAvailable = childTokenColorsAvailable || referenced !== undefined;
     }
     return {
       data: mergeResolvedThemes(base?.data, child),
@@ -273,15 +277,19 @@ export function readEditorTheme(document?: vscode.TextDocument): EditorTheme {
   const editorConfig = vscode.workspace.getConfiguration('editor', scope);
   const colorCustomizations = workbench.get<unknown>('colorCustomizations');
   const tokenColorCustomizations = editorConfig.get<unknown>('tokenColorCustomizations');
+  const semanticTokenColorCustomizations = editorConfig.get<unknown>('semanticTokenColorCustomizations');
 
   return buildEditorTheme({
     kind,
     name,
     themeColors: data?.colors ?? {},
     tokenColors: data?.tokenColors ?? [],
+    semanticTokenColors: data?.semanticTokenColors,
     themeNames,
     colorCustomizations,
     tokenColorCustomizations,
+    semanticTokenColorCustomizations,
+    languageId: document?.languageId,
     includeTokenRules: resolved?.tokenColorsAvailable === true,
   });
 }

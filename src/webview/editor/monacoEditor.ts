@@ -8,6 +8,7 @@ import {
   type ThemeKind,
 } from '../../core/theme';
 import type { EditorSettings, EolString } from '../../shared/protocol';
+import { registerPythonLanguage } from './pythonLanguage';
 
 export interface MonacoEditorInit {
   container: HTMLElement;
@@ -118,6 +119,7 @@ export class MonacoEditorHost {
     }
 
     const registered = new Set(monaco.languages.getLanguages().map((language) => language.id));
+    registerPythonLanguage();
     const language = resolveMonacoLanguage(init.languageId, registered);
     let uri: monaco.Uri;
     try {

@@ -2,7 +2,7 @@
   "name": "descript",
   "displayName": "Descript",
   "description": "Annotate source code with freehand strokes anchored to the lines you draw on. Built on a VS Code custom text editor with its own Monaco instance and SVG overlay.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "publisher": "descript-labs",
   "license": "MIT",
   "repository": {

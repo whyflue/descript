@@ -18,8 +18,10 @@ pushes external document changes back into Monaco. Annotations live separately i
 
 ![Descript Editor showing a freehand stroke anchored around lines 34-41 of a TypeScript checkout pipeline, with one orphaned annotation preserved in the toolbar](media/screenshot.png)
 
-> **v0.3.0 adds a whole-stroke eraser and full VS Code theme/editor-settings
-> synchronization.** The architecture-first MVP remains intentionally focused on
+> **v0.3.1 improves Python syntax and type coloring in the standalone editor
+> with a stateful Python tokenizer and semantic theme colors.** It builds on
+> v0.3.0's whole-stroke eraser and full VS Code theme/editor-settings
+> synchronization. The architecture-first MVP remains intentionally focused on
 > code editing, anchored freehand drawing, and live theme/settings sync rather
 > than the richer v0.1.0 canvas tools; see [Limitations](#limitations).
 
@@ -80,14 +82,28 @@ pushes external document changes back into Monaco. Annotations live separately i
   settings.
 - **Color themes synchronized with VS Code.** The active VS Code color theme is
   resolved into Monaco workbench colors and syntax token rules, including custom JSON
-  theme files, `include` chains, `workbench.colorCustomizations`, and
-  `editor.tokenColorCustomizations` (global and `[Theme Name]` scoped). Light, Dark,
-  High Contrast, High Contrast Light, and custom themes update line numbers,
-  editor/background colors, widgets, and syntax highlighting. Colors come from live
-  `--vscode-*` CSS variables with theme-file fallbacks, so late CSS injection and
-  theme switches settle without reopening the editor. The toolbar and drawing
-  palette also use live VS Code theme variables. See [Limitations](#limitations) for
-  TextMate-to-Monaco token approximation and `.tmTheme` support.
+  theme files, `include` chains, `semanticTokenColors`,
+  `workbench.colorCustomizations`, `editor.tokenColorCustomizations`, and
+  `editor.semanticTokenColorCustomizations` (global and `[Theme Name]` scoped).
+  Light, Dark, High Contrast, High Contrast Light, and custom themes update line
+  numbers, editor/background colors, widgets, and syntax highlighting. Colors come
+  from live `--vscode-*` CSS variables with theme-file fallbacks, so late CSS
+  injection and theme switches settle without reopening the editor. The toolbar and
+  drawing palette also use live VS Code theme variables. See
+  [Limitations](#limitations) for token-color approximation and `.tmTheme` support.
+- **Python-aware syntax and type coloring.** Instead of Monaco's generic Python
+  grammar, standalone Python files are tokenized by a stateful lexer/classifier
+  that recognizes imported modules/namespaces, function/method and builtin calls,
+  declaration keywords, multiline parameter lists, variables, builtin types,
+  attributes/properties, constants, operators, unary signed numbers, comments, and
+  strings/escapes (including triple-quoted strings across lines). Semantic theme
+  colors from `semanticTokenColors` and
+  `editor.semanticTokenColorCustomizations` apply before TextMate fallbacks, so the
+  Python example in the active theme uses the expected cyan functions/modules,
+  green declarations and strings, purple parameters/types, pink variables, yellow
+  operators, and orange numbers/properties. This is lexical/classifier-based rather
+  than full Pylance language-server semantics, so unusual Python constructs can
+  still differ.
 - **Local only.** No runtime dependencies, telemetry, or network requests.
 
 ## Quick start
@@ -270,15 +286,18 @@ not mirrored. Extension settings remain only the two stroke defaults above.
 
 **Theme synchronization.** The host resolves the active
 `workbench.colorTheme` contribution against installed/built-in theme extensions,
-reads JSON/JSONC theme files and their `include` chains, and merges
-`workbench.colorCustomizations` and `editor.tokenColorCustomizations` (including
-`[Theme Name]` scopes and named categories such as `comments`, `strings`,
-`keywords`, `numbers`, `types`, `functions`, and `variables`). The resolved
-`EditorTheme` carries Monaco color IDs plus Monaco token rules; the webview combines
-theme-file colors with live VS Code `--vscode-*` CSS variables (CSS variables take
-precedence once injected) and refreshes on theme switches, custom-editor startup,
-mutation of injected styles, and short fallback timers. Workbench chrome (toolbar,
-drawing palette, notices) uses VS Code theme variables directly.
+reads JSON/JSONC theme files and their `include` chains, and merges theme
+`semanticTokenColors`, `workbench.colorCustomizations`,
+`editor.tokenColorCustomizations` (including `[Theme Name]` scopes and named
+categories such as `comments`, `strings`, `keywords`, `numbers`, `types`,
+`functions`, and `variables`), and `editor.semanticTokenColorCustomizations`
+(global and `[Theme Name]` scoped). The resolved `EditorTheme` carries Monaco color
+IDs plus Monaco token rules; semantic token rules for known categories are applied
+before TextMate scope fallbacks. The webview combines theme-file colors with live
+VS Code `--vscode-*` CSS variables (CSS variables take precedence once injected)
+and refreshes on theme switches, custom-editor startup, mutation of injected
+styles, and short fallback timers. Workbench chrome (toolbar, drawing palette,
+notices) uses VS Code theme variables directly.
 
 ## Architecture at a glance
 
@@ -310,11 +329,14 @@ CustomTextEditorProvider (descript.editor)
   carries the host document version it was based on. External updates and resyncs
   rebase unacknowledged local input onto host text instead of overwriting it.
 - **Full theme and settings sync.** Pure helpers in `src/core/theme.ts` parse
-  JSONC theme files and map common TextMate scopes to Monaco token selectors; the
-  host resolves contributions/customizations and sends `EditorTheme` while
-  `editorSettings.ts` sends comprehensive Monaco-shaped `EditorOptions` including
-  language overrides. See the [theme limitation](#limitations) for approximation
-  details.
+  JSONC theme files, resolve theme semantic token colors and
+  `editor.semanticTokenColorCustomizations`, and map common TextMate scopes to
+  Monaco token selectors; the host resolves contributions/customizations and sends
+  `EditorTheme`, while `editorSettings.ts` sends comprehensive Monaco-shaped
+  `EditorOptions` including language overrides. A pure stateful Python tokenizer in
+  `src/core/pythonTokenizer.ts` (wired to Monaco's `python` language in
+  `src/webview/editor/pythonLanguage.ts`) supplies Python tokens; see the
+  [theme limitation](#limitations) for approximation details.
 - **Monaco workers work under webview CSP.** Monaco 0.58 workers are bundled by
   esbuild (`dist/workers/*.js`). A nonce inline bootstrap defines
   `MonacoEnvironment.getWorker`: it tries a direct classic `Worker(url)` and falls
@@ -327,10 +349,10 @@ state machine, anchoring rules, and storage invariants.
 
 ## Validation
 
-- `npm test` - 73 passing entries (72 unit tests across anchoring, geometry, theme
-  resolution, languages, text diffing/rebasing, storage, validation, and
-  HTML/CSP/worker bootstrap, plus the empty `helpers.js` file discovered by Node's
-  test runner).
+- `npm test` - 83 passing entries (82 unit tests across anchoring, geometry, theme
+  resolution, languages, Python tokenization, text diffing/rebasing, storage,
+  validation, and HTML/CSP/worker bootstrap, plus the empty `helpers.js` file
+  discovered by Node's test runner).
 - `npm run check-types` - TypeScript check across `src/**`.
 - `npm run compile` - extension host bundle, webview JS/CSS, and five Monaco
   worker bundles.
@@ -358,14 +380,17 @@ This MVP is deliberately narrow:
   storage and count in the toolbar badge. Remove or edit the JSON file manually
   (close/reopen the editor to reload) to manage them. Recovering a deleted line or
   undoing the edit can restore an orphan automatically.
-- **Theme token colors are approximate.** Workbench/editor colors, color
-  customizations, and JSON theme token rules are synchronized, but standalone
-  Monaco uses Monarch tokenizers instead of VS Code's TextMate grammars. Common
-  TextMate scopes are mapped to Monaco selectors; descendant selectors are ignored,
-  some sub-scope distinctions collapse (for example TypeScript control keywords vs
-  storage keywords both use the `keyword` token, resolved from root `keyword` or
-  fallback scopes), and tokens without a mapped scope fall back to the theme's
-  editor foreground. `.tmTheme` XML token-color files are not parsed: JSON
+- **Theme token colors are approximate outside Python's classified categories.**
+  Workbench/editor colors, color customizations, and JSON theme token rules are
+  synchronized, but standalone Monaco uses Monarch tokenizers instead of VS Code's
+  TextMate grammars. Common TextMate scopes are mapped to Monaco selectors;
+  descendant selectors are ignored, some sub-scope distinctions collapse (for
+  example TypeScript control keywords vs storage keywords both use the `keyword`
+  token, resolved from root `keyword` or fallback scopes), and tokens without a
+  mapped scope fall back to the theme's editor foreground. Python files use the
+  project stateful tokenizer with semantic theme colors, but it is lexical rather
+  than Pylance, so arbitrary Python semantic cases can still differ from VS Code's
+  full language extension. `.tmTheme` XML token-color files are not parsed: JSON
   workbench colors still apply and Monaco's built-in base token rules remain.
   Workbench chrome outside the editor is not reimplemented; only registered Monaco
   color IDs are mapped.

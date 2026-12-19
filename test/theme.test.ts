@@ -8,6 +8,7 @@ import {
   normalizeThemeFile,
   parseJsonc,
   resolveColorCustomizations,
+  resolveSemanticTokenCustomizations,
 } from '../src/core/theme';
 
 test('parseJsonc accepts comments, trailing commas, BOM and comment-like strings', () => {
@@ -72,11 +73,13 @@ test('mergeResolvedThemes applies child colors and appends token rules in cascad
     name: 'Base',
     colors: { 'editor.background': '#111111', 'editor.foreground': '#222222' },
     tokenColors: [{ scope: 'comment', settings: { foreground: '#333333' } }],
+    semanticTokenColors: { namespace: '#111111', variable: '#222222' },
   };
   const merged = mergeResolvedThemes(base, {
     name: undefined,
     colors: { 'editor.foreground': '#444444' },
     tokenColors: [{ scope: 'string', settings: { foreground: '#555555' } }],
+    semanticTokenColors: { property: '#333333', variable: '#444444' },
   });
   assert.equal(merged.name, 'Base');
   assert.deepEqual(merged.colors, {
@@ -87,6 +90,11 @@ test('mergeResolvedThemes applies child colors and appends token rules in cascad
     { scope: 'comment', settings: { foreground: '#333333' } },
     { scope: 'string', settings: { foreground: '#555555' } },
   ]);
+  assert.deepEqual(merged.semanticTokenColors, {
+    namespace: '#111111',
+    variable: '#444444',
+    property: '#333333',
+  });
 
   const renamed = mergeResolvedThemes(merged, {
     name: 'Child',
@@ -94,6 +102,24 @@ test('mergeResolvedThemes applies child colors and appends token rules in cascad
     tokenColors: [],
   });
   assert.equal(renamed.name, 'Child');
+  assert.deepEqual(renamed.semanticTokenColors, merged.semanticTokenColors);
+});
+
+test('normalizeThemeFile preserves theme semanticTokenColors', () => {
+  const inline = normalizeThemeFile({
+    semanticTokenColors: {
+      namespace: '#abc',
+      property: { foreground: '#ddeeff', bold: true },
+    },
+  });
+  assert.deepEqual(inline, {
+    colors: {},
+    tokenColors: [],
+    semanticTokenColors: {
+      namespace: '#abc',
+      property: { foreground: '#ddeeff', bold: true },
+    },
+  });
 });
 
 test('resolveColorCustomizations merges global and active-theme scoped colors', () => {
@@ -212,6 +238,91 @@ test('editor.tokenColorCustomizations overrides theme rules globally and per act
   assert.deepEqual(rule('comment'), { token: 'comment', foreground: '#00AA00', fontStyle: 'bold' });
   assert.deepEqual(rule('keyword'), { token: 'keyword', foreground: '#CC00CC', fontStyle: '' });
   assert.deepEqual(rule('string'), { token: 'string', foreground: '#123123', fontStyle: 'italic' });
+});
+
+test('buildEditorTheme applies semanticTokenColors and semantic customizations before TextMate fallbacks', () => {
+  const theme = buildEditorTheme({
+    kind: 'dark',
+    name: 'Semantic Theme',
+    themeColors: { 'editor.foreground': '#EEEEEE' },
+    tokenColors: [
+      { scope: 'entity.name.namespace', settings: { foreground: '#101010' } },
+      { scope: 'variable.other.property', settings: { foreground: '#202020' } },
+      { scope: 'variable.parameter', settings: { foreground: '#303030' } },
+      { scope: 'variable.other.readwrite', settings: { foreground: '#404040' } },
+      { scope: 'support.function', settings: { foreground: '#505050' } },
+      { scope: 'string', settings: { foreground: '#606060' } },
+    ],
+    semanticTokenColors: {
+      namespace: '#AA0000',
+      property: { foreground: '#BB0000', fontStyle: 'bold' },
+      parameter: '#CC0000',
+      variable: '#DD0000',
+      'variable:javascript': '#EEEEEE',
+      'property.readonly': '#FF0000',
+      'function.defaultLibrary': '#070707',
+    },
+    semanticTokenColorCustomizations: {
+      rules: { namespace: '#00AA00' },
+      '[Semantic Theme]': {
+        rules: { property: { foreground: '#123456', fontStyle: 'italic' } },
+      },
+      '[Other Theme]': { rules: { namespace: '#999999' } },
+    },
+    languageId: 'python',
+    themeNames: ['Semantic Theme'],
+  });
+
+  const rule = (token: string) => theme.rules.find((item) => item.token === token);
+  assert.deepEqual(rule('namespace'), { token: 'namespace', foreground: '#00AA00', fontStyle: '' });
+  assert.deepEqual(rule('property'), { token: 'property', foreground: '#123456', fontStyle: 'italic' });
+  assert.deepEqual(rule('variable.parameter'), {
+    token: 'variable.parameter',
+    foreground: '#CC0000',
+    fontStyle: '',
+  });
+  assert.deepEqual(rule('identifier'), { token: 'identifier', foreground: '#DD0000', fontStyle: '' });
+  assert.deepEqual(rule('predefined.function'), {
+    token: 'predefined.function',
+    foreground: '#070707',
+    fontStyle: '',
+  });
+  assert.deepEqual(rule('string'), { token: 'string', foreground: '#606060', fontStyle: '' });
+});
+
+test('semantic token selectors respect document language and modifier qualifiers', () => {
+  const theme = buildEditorTheme({
+    kind: 'dark',
+    name: 'Qualified',
+    themeColors: {},
+    tokenColors: [
+      { scope: 'entity.name.namespace', settings: { foreground: '#010101' } },
+      { scope: 'variable.other.property', settings: { foreground: '#020202' } },
+    ],
+    semanticTokenColors: {
+      'namespace:javascript': '#111111',
+      'namespace:python': '#222222',
+      property: '#333333',
+      'property.readonly': '#444444',
+    },
+    languageId: 'python',
+  });
+  const rule = (token: string) => theme.rules.find((item) => item.token === token);
+  assert.equal(rule('namespace')?.foreground, '#222222');
+  // A selector with modifiers must not override a token that has none.
+  assert.equal(rule('property')?.foreground, '#333333');
+});
+
+test('resolveSemanticTokenCustomizations merges global and active-theme rules only', () => {
+  const resolved = resolveSemanticTokenCustomizations(
+    {
+      rules: { namespace: '#111111' },
+      '[Semantic Theme]': { rules: { property: '#222222' } },
+      '[Other Theme]': { rules: { namespace: '#333333' } },
+    },
+    ['Semantic Theme'],
+  );
+  assert.deepEqual(resolved, { namespace: '#111111', property: '#222222' });
 });
 
 test('buildMonacoTokenRules falls back to the given default foreground', () => {

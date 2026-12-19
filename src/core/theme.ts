@@ -35,12 +35,14 @@ export interface ThemeFileData {
   colors: Record<string, string>;
   tokenColors: unknown[];
   tokenColorsReference?: string;
+  semanticTokenColors?: Record<string, unknown>;
 }
 
 export interface ResolvedThemeData {
   name?: string;
   colors: Record<string, string>;
   tokenColors: unknown[];
+  semanticTokenColors?: Record<string, unknown>;
 }
 
 export interface BuildEditorThemeInput {
@@ -50,10 +52,15 @@ export interface BuildEditorThemeInput {
   themeColors: Record<string, string>;
   /** Raw `tokenColors` entries from the resolved theme file chain. */
   tokenColors: readonly unknown[];
+  /** Raw `semanticTokenColors` from the resolved theme file. */
+  semanticTokenColors?: Record<string, unknown>;
   /** Theme labels/ids/names used to match `[Theme Name]` customizations. */
   themeNames?: readonly string[];
   colorCustomizations?: unknown;
   tokenColorCustomizations?: unknown;
+  semanticTokenColorCustomizations?: unknown;
+  /** Document language id used for language-qualified semantic token selectors. */
+  languageId?: string;
   /** When false (for example an unresolved theme file), keep Monaco's built-in token rules. */
   includeTokenRules?: boolean;
 }
@@ -482,6 +489,9 @@ export function normalizeThemeFile(raw: unknown): ThemeFileData | undefined {
   } else if (typeof raw.tokenColors === 'string' && raw.tokenColors.trim()) {
     data.tokenColorsReference = raw.tokenColors.trim();
   }
+  if (isRecord(raw.semanticTokenColors)) {
+    data.semanticTokenColors = { ...raw.semanticTokenColors };
+  }
   return data;
 }
 
@@ -489,10 +499,15 @@ export function mergeResolvedThemes(
   base: ResolvedThemeData | undefined,
   child: ThemeFileData,
 ): ResolvedThemeData {
+  const semanticTokenColors =
+    base?.semanticTokenColors || child.semanticTokenColors
+      ? { ...(base?.semanticTokenColors ?? {}), ...(child.semanticTokenColors ?? {}) }
+      : undefined;
   return {
     name: child.name ?? base?.name,
     colors: { ...(base?.colors ?? {}), ...child.colors },
     tokenColors: [...(base?.tokenColors ?? []), ...child.tokenColors],
+    ...(semanticTokenColors ? { semanticTokenColors } : {}),
   };
 }
 
@@ -583,6 +598,25 @@ function resolveTokenCustomizations(raw: unknown, themeNames: readonly string[])
   if (Array.isArray(result.textMateRules)) {
     // Keep a stable array reference; later entries override earlier ones.
     result.textMateRules = [...result.textMateRules];
+  }
+  return result;
+}
+
+/** Merge global and `[Active Theme]` scoped `editor.semanticTokenColorCustomizations`. */
+export function resolveSemanticTokenCustomizations(
+  raw: unknown,
+  themeNames: readonly string[],
+): Record<string, unknown> {
+  let result: Record<string, unknown> = {};
+  if (!isRecord(raw)) return result;
+  const apply = (container: Record<string, unknown>): void => {
+    if (isRecord(container.rules)) result = { ...result, ...container.rules };
+  };
+  apply(raw);
+  for (const [key, value] of Object.entries(raw)) {
+    if (isScopedKey(key) && scopedKeyMatches(key, themeNames) && isRecord(value)) {
+      apply(value);
+    }
   }
   return result;
 }
@@ -713,6 +747,127 @@ function resolveScopeStyle(scope: string, rules: readonly FlatTokenRule[]): Toke
 }
 
 /**
+ * Semantic token selectors come from theme `semanticTokenColors` (for example
+ * `variable.defaultLibrary` or `property.readonly:python`). These apply before
+ * the TextMate token scope fallbacks for tokens where we know the semantic
+ * category.
+ */
+interface ParsedSemanticSelector {
+  type: string;
+  modifiers: string[];
+  language?: string;
+}
+
+interface FlatSemanticRule extends TokenSettings {
+  selector: ParsedSemanticSelector;
+  specificity: number;
+  order: number;
+}
+
+function parseSemanticSelector(raw: string): ParsedSemanticSelector | undefined {
+  let text = raw.trim();
+  if (!text) return undefined;
+  let language: string | undefined;
+  const colon = text.indexOf(':');
+  if (colon >= 0) {
+    const languagePart = text.slice(colon + 1).trim();
+    if (languagePart) language = languagePart;
+    text = text.slice(0, colon).trim();
+  }
+  const parts = text.split('.').map((part) => part.trim()).filter(Boolean);
+  const type = parts[0];
+  if (!type) return undefined;
+  return { type, modifiers: parts.slice(1), ...(language ? { language } : {}) };
+}
+
+function semanticSelectorMatches(
+  selector: ParsedSemanticSelector,
+  requested: ParsedSemanticSelector,
+  languageId?: string,
+): boolean {
+  if (selector.type !== '*' && selector.type !== requested.type) return false;
+  for (const modifier of selector.modifiers) {
+    if (modifier === '*') {
+      if (requested.modifiers.length === 0) return false;
+      continue;
+    }
+    if (!requested.modifiers.includes(modifier)) return false;
+  }
+  if (selector.language && selector.language !== '*') {
+    if (!languageId || selector.language.toLowerCase() !== languageId.toLowerCase()) return false;
+  }
+  return true;
+}
+
+function flattenSemanticTokenRules(
+  raw: Record<string, unknown> | undefined,
+): FlatSemanticRule[] {
+  const rules: FlatSemanticRule[] = [];
+  if (!raw) return rules;
+  let order = 0;
+  for (const [rawKey, rawValue] of Object.entries(raw)) {
+    const settings =
+      typeof rawValue === 'string'
+        ? extractTokenSettings({ foreground: rawValue })
+        : extractTokenSettings(rawValue);
+    if (!settings) continue;
+    for (const part of rawKey.split(',')) {
+      const selector = parseSemanticSelector(part);
+      if (!selector) continue;
+      const specificity =
+        (selector.type === '*' ? 0 : 2) +
+        selector.modifiers.length +
+        (selector.language && selector.language !== '*' ? 1 : 0);
+      rules.push({ selector, specificity, order: order++, ...settings });
+    }
+  }
+  return rules;
+}
+
+function resolveSemanticStyle(
+  selector: string,
+  rules: readonly FlatSemanticRule[],
+  languageId?: string,
+): TokenSettings | undefined {
+  const requested = parseSemanticSelector(selector);
+  if (!requested) return undefined;
+  const matches = rules.filter((rule) => semanticSelectorMatches(rule.selector, requested, languageId));
+  if (matches.length === 0) return undefined;
+  matches.sort((a, b) => a.specificity - b.specificity || a.order - b.order);
+  const resolved: TokenSettings = {};
+  let hasValue = false;
+  for (const rule of matches) {
+    if (rule.foreground !== undefined) {
+      resolved.foreground = rule.foreground;
+      hasValue = true;
+    }
+    if (rule.background !== undefined) {
+      resolved.background = rule.background;
+      hasValue = true;
+    }
+    if (rule.fontStyle !== undefined) {
+      resolved.fontStyle = rule.fontStyle;
+      hasValue = true;
+    }
+  }
+  return hasValue ? resolved : undefined;
+}
+
+/** Theme `semanticTokenColors` selectors keyed by Monaco token names. */
+const TOKEN_SEMANTIC_CANDIDATES: Readonly<Record<string, readonly string[]>> = {
+  class: ['class'],
+  function: ['function'],
+  identifier: ['variable'],
+  namespace: ['namespace'],
+  'predefined.function': ['function.defaultLibrary'],
+  property: ['property'],
+  type: ['type'],
+  'type.identifier': ['type', 'class'],
+  variable: ['variable'],
+  'variable.parameter': ['parameter'],
+};
+
+/**
  * Maps Monaco token selectors (which are derived from built-in Monarch
  * tokenizers) to representative TextMate scopes used by VS Code themes.
  */
@@ -780,6 +935,7 @@ const TOKEN_SCOPE_CANDIDATES: Readonly<Record<string, readonly string[]>> = {
   'keyword.type': ['keyword.type', 'storage.type', 'keyword'],
   'keyword.constant': ['keyword.constant', 'constant.language', 'constant'],
   'keyword.declaration': ['keyword.declaration', 'storage.type', 'keyword'],
+  'keyword.class': ['storage.type.class', 'storage.type', 'keyword'],
   'keyword.function': ['keyword.function', 'storage.type.function', 'keyword'],
   'keyword.directive': ['keyword.directive', 'keyword.other', 'keyword'],
   'keyword.modifier': ['storage.modifier', 'keyword'],
@@ -819,6 +975,7 @@ const TOKEN_SCOPE_CANDIDATES: Readonly<Record<string, readonly string[]>> = {
   predefined: ['support.function', 'support.class', 'support.type', 'variable.language', 'support.constant'],
   'predefined.function': ['support.function', 'support'],
   'predefined.sql': ['support.function', 'support.constant', 'support'],
+  property: ['variable.other.property', 'variable.other', 'variable'],
   regexp: ['string.regexp', 'string'],
   'regexp.escape': ['constant.character.escape', 'string.regexp'],
   'regexp.escape.control': ['punctuation.definition.character-class.regexp', 'string.regexp', 'punctuation'],
@@ -874,15 +1031,29 @@ const TOKEN_SCOPE_CANDIDATES: Readonly<Record<string, readonly string[]>> = {
 export function buildMonacoTokenRules(
   tokenColors: readonly unknown[],
   defaultForeground?: string,
+  semanticTokenColors?: Record<string, unknown>,
+  languageId?: string,
 ): ThemeTokenRule[] {
   const flatRules = flattenTokenRules(tokenColors);
+  const semanticRules = flattenSemanticTokenRules(semanticTokenColors);
   const rules: ThemeTokenRule[] = [];
   for (const [token, candidates] of Object.entries(TOKEN_SCOPE_CANDIDATES)) {
-    let style: TokenSettings | undefined;
+    let textMateStyle: TokenSettings | undefined;
     for (const candidate of candidates) {
-      style = resolveScopeStyle(candidate, flatRules);
-      if (style) break;
+      textMateStyle = resolveScopeStyle(candidate, flatRules);
+      if (textMateStyle) break;
     }
+    let semanticStyle: TokenSettings | undefined;
+    const semanticCandidates = TOKEN_SEMANTIC_CANDIDATES[token];
+    if (semanticCandidates) {
+      for (const selector of semanticCandidates) {
+        semanticStyle = resolveSemanticStyle(selector, semanticRules, languageId);
+        if (semanticStyle) break;
+      }
+    }
+    const style = semanticStyle
+      ? { ...(textMateStyle ?? {}), ...semanticStyle }
+      : textMateStyle;
     let rule: ThemeTokenRule;
     if (style) {
       rule = {
@@ -927,10 +1098,17 @@ export function buildEditorTheme(input: BuildEditorThemeInput): EditorTheme {
     ...input.tokenColors,
     ...entriesFromTokenCustomizations(input.tokenColorCustomizations, themeNames),
   ];
+  const semanticTokenColors = {
+    ...(input.semanticTokenColors ?? {}),
+    ...resolveSemanticTokenCustomizations(input.semanticTokenColorCustomizations, themeNames),
+  };
   return {
     kind: input.kind,
     name: input.name,
     colors,
-    rules: input.includeTokenRules === false ? [] : buildMonacoTokenRules(tokenEntries, defaultForeground),
+    rules:
+      input.includeTokenRules === false
+        ? []
+        : buildMonacoTokenRules(tokenEntries, defaultForeground, semanticTokenColors, input.languageId),
   };
 }

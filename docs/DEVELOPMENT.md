@@ -30,7 +30,7 @@ which builds:
 
 Development builds include inline sourcemaps and unminified code, so `dist/` is
 large. `npm run package` sets `--production` (minified, no sourcemaps). There is
-no browser demo or Playwright QA script checked into v0.3.0; validation is through
+no browser demo or Playwright QA script checked into v0.3.1; validation is through
 unit tests plus the Extension Development Host.
 
 ### npm scripts
@@ -197,7 +197,7 @@ git restore sample
 npm test
 ```
 
-Expected: **73 passing entries** (72 unit test cases across the eight `*.test.ts`
+Expected: **83 passing entries** (82 unit test cases across the nine `*.test.ts`
 files plus the empty `test/helpers.js` file, which Node's test runner discovers as
 an empty passing test file; that is normal). Tests run with Node's built-in test
 runner against plain Node builds of `src/models`, `src/shared`, `src/core`,
@@ -217,7 +217,8 @@ node --test --test-name-pattern "corruption" .test-out/test/storage.test.js
 | `test/geometry.test.ts` | 9 | Unit conversion, scaling with font metrics, SVG path smoothing for 0/1/2/many points, coordinate rounding, point/segment distance helpers, and eraser whole-stroke hit testing within the footprint. |
 | `test/languages.test.ts` | 2 | VS Code -> Monaco language mapping/aliases and plaintext fallback. |
 | `test/textDiff.test.ts` | 9 | Single-range UTF-16 diffs, surrogate pair safety, `rebaseText` for same-position insertions, disjoint before/after edits, overlapping replacements, insertion inside replacement, and unchanged fast paths. |
-| `test/theme.test.ts` | 9 | JSONC parsing (comments/trailing commas/BOM/string awareness), color normalization, theme metadata and tokenColors references, include cascade merging, scoped color customizations, TextMate-to-Monaco token mapping and fallback, preserving Monaco base rules for unresolved themes, global/scoped token customizations. |
+| `test/theme.test.ts` | 13 | JSONC parsing (comments/trailing commas/BOM/string awareness), color normalization, theme metadata and tokenColors references, include cascade merging, scoped color customizations, TextMate-to-Monaco token mapping and fallback, preserving Monaco base rules for unresolved themes, global/scoped token customizations, theme semantic `semanticTokenColors` merging, semantic selector language/modifier matching, and `editor.semanticTokenColorCustomizations`. |
+| `test/pythonTokenizer.test.ts` | 6 | Reference screenshot Python categories, strings/escapes/comments/numbers/Unicode identifiers, triple-quoted string state across lines, multiline `def` signatures/annotations, classes/imports/attributes/builtins/unary literals, and non-mutating state clone/equals. |
 | `test/storage.test.ts` | 15 | Path safety/encoding/collision-free reserved names, readable route round-trips, reads create nothing, zero-annotation pruning, corrupt backups, serialized/atomic writes, write-time corruption after load/save including removal, invalid data rejected before touching files, workspace escape rejection. |
 | `test/validation.test.ts` | 9 | Anchor/annotation/payload validation, style clamping, schema version and path checks, `parseWebviewMessage` trust-boundary validation including freehand and `deleteAnnotations`, default stroke setting sanitization. |
 | `test/html.test.ts` | 3 | HTML shell escaping, CSP nonce/`cspSource`/`blob:` worker directives, Monaco worker bootstrap and `importScripts` fallback, drawing toolbar/palette markup. |
@@ -293,14 +294,18 @@ Extension Development Host or installed VSIX. Common failure modes:
   (`tabSize`, `insertSpaces`, `trimAutoWhitespace`, `bracketColorizationOptions`)
   live. Extension settings remain only `descript.defaultStrokeColor` and
   `descript.defaultStrokeWidth`. Resolve active color theme JSON/JSONC files,
-  include chains, `workbench.colorCustomizations`, and
-  `editor.tokenColorCustomizations` in `editorTheme.ts` / `core/theme.ts`; keep
-  `MONACO_THEME_COLOR_BINDINGS` limited to registered Monaco color ids. CSS
+  include chains, theme `semanticTokenColors`,
+  `workbench.colorCustomizations`, `editor.tokenColorCustomizations`, and
+  `editor.semanticTokenColorCustomizations` in `editorTheme.ts` / `core/theme.ts`;
+  keep `MONACO_THEME_COLOR_BINDINGS` limited to registered Monaco color ids. CSS
   variables win once injected, with retries/mutation observation for late
   injection. For unresolved themes or `.tmTheme` XML token files, pass
   `includeTokenRules: false` so Monaco base token rules remain; Monarch token
-  mapping is an approximation. Verify meaningful theme/settings changes in a real
-  Extension Development Host, not only a browser harness.
+  mapping is an approximation. For Python, keep lexical/classification logic in
+  pure-core `src/core/pythonTokenizer.ts` (state clone/equals) and only the Monaco
+  provider adapter in `src/webview/editor/pythonLanguage.ts`; theme semantic tokens
+  resolve before TextMate fallbacks. Verify meaningful theme/settings changes in a
+  real Extension Development Host, not only a browser harness.
 - **CSP/worker bootstrap changes** must update `src/webview/html.ts`,
   `src/webview/workers/*`, `esbuild.mjs`, and `test/html.test.ts`, then be
   re-verified in a real Extension Development Host.
@@ -357,7 +362,7 @@ Use Node 20+ for `vsce`:
 
 ```bash
 npm run package                           # production dist/
-npx vsce package --no-dependencies        # creates descript-0.3.0.vsix
+npx vsce package --no-dependencies        # creates descript-0.3.1.vsix
 npx vsce ls --no-dependencies             # inspect packaged file list
 ```
 
@@ -372,7 +377,7 @@ Smoke-test the packaged VSIX in a fresh VS Code window (preferably with isolated
 `--user-data-dir`/`--extensions-dir`):
 
 ```bash
-code --install-extension descript-0.3.0.vsix
+code --install-extension descript-0.3.1.vsix
 code --uninstall-extension descript-labs.descript
 ```
 
@@ -390,7 +395,8 @@ See [`PUBLISHING.md`](PUBLISHING.md) for the Marketplace release checklist.
 | Eraser doesn't remove a stroke / tool is Pen | Ensure drawing mode is on, choose **Eraser** in the floating right-side palette (leaving and re-entering drawing mode resets to Pen), and touch the stroke within the footprint (12 px radius + half stroke width). Orphaned strokes are hidden and intentionally not erasable. Releasing after a preview deletes every marked stroke; `Esc`, pointer cancel, or toggling drawing off cancels without deleting. |
 | Erased strokes reappear after release | Deletion persistence failed and was rolled back. Check the **Descript** output channel for the storage error and error notice; make sure the workspace `.descript/annotations/` is writable. |
 | Syntax colors stay default/monochrome on a custom theme | `.tmTheme` XML token files are not parsed; JSON workbench colors still apply and Monaco base token rules remain. Use a JSON theme with `tokenColors`/include chain or `editor.tokenColorCustomizations`. Otherwise verify the active `workbench.colorTheme` resolves to a contribution, and check the **Descript** output channel. |
-| Theme colors do not match the standard editor | Theme-file colors are the immediate fallback and live `--vscode-*` CSS variables win once VS Code injects them; wait for the refresh timers/`MutationObserver` or reopen the tab. Ensure host and webview were rebuilt (`npm run compile`) after theme code changes; only registered Monaco color IDs are mapped. Token colors are approximate because standalone Monaco uses Monarch tokenizers. |
+| Theme colors do not match the standard editor | Theme-file colors are the immediate fallback and live `--vscode-*` CSS variables win once VS Code injects them; wait for the refresh timers/`MutationObserver` or reopen the tab. Ensure host and webview were rebuilt (`npm run compile`) after theme code changes; only registered Monaco color IDs are mapped. Token colors are approximate because standalone Monaco uses Monarch tokenizers (except the project Python tokenizer). |
+| Python colors differ from VS Code | Check that `dist/webview.js` was rebuilt and the document language id resolves to Monaco `python`; Python uses `src/core/pythonTokenizer.ts` and theme semantic colors (`semanticTokenColors` plus `editor.semanticTokenColorCustomizations`) before TextMate fallbacks. The classifier is lexical/stateful, not Pylance, so arbitrary semantic cases may still differ; inspect the **Descript** output channel for theme-resolution warnings. |
 | Editor `fontSize`/wrap/minimap/etc. don't update | These come from standard `editor.*` settings (including language overrides such as `[typescript]`), not `descript.*`. Verify the setting applies to the document language, keep the value within VS Code/Monaco bounds, rebuild after settings changes, and check `settingsChanged` in webview devtools. VS Code-only features (format-on-save, other extensions' contributions) are not available in standalone Monaco. |
 | Typed characters lost during external edit/resync? | This is a correctness bug: local edits should be rebased by `rebaseText`. Reproduce with `test/textDiff.test.ts` and the `DocumentSync` flow; ensure `baseVersion`/resync handling was not bypassed. |
 | Stroke doesn't follow scrolling/edit | Stored points must stay in relative units; overlay listens to scroll/layout/configuration/model changes and renders from `getAnchorOrigin`. Check that annotation `anchor.line` is being reconciled and `annotationsUpdated` is sent. |
